@@ -183,7 +183,8 @@ the last background clip, and the service decodes part of every stored clip each
 flight. The preload keeps the first answer while analog runs ([clip_poll.c](clip_poll.c)); measured on the bench with eight
 clips stored: the four cores' idle 15.5 % -> 23 %.
 
-A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
+A weak burst can still carry reliable colour: the decoder follows its phase from line to line, also when the
+camera's crystal is off, and shows colour as long as most bursts come where it expects them. The hue of a weak signal is steadier for it, and single bad bursts do not make their lines grey.
 
 ## Files
 

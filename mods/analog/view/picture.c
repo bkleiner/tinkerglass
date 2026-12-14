@@ -22,7 +22,8 @@ static taps_t cubic(double t) {
 
 static inline __attribute__((unused)) uint8_t tap4(int a, int b, int c, int d, const uint8_t *w) {
     int v = (b * w[1] + c * w[2] - a * w[0] - d * w[3] + 64) >> 7;
-    return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    int lo = b < c ? b : c, hi = b > c ? b : c;
+    return (uint8_t)(v < lo ? lo : v > hi ? hi : v);
 }
 
 /* Across: 16 output pixels at a time come from 16 neighbouring input pixels (11 at 4/9). */
@@ -87,7 +88,8 @@ static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, i
         uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, w.val[1]), c, w.val[2]);
         lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(w.val[0])), vget_low_u8(d), vget_low_u8(w.val[3])));
         hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, w.val[0]), d, w.val[3]));
-        vst1q_u8(dst, vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7));
+        const uint8x16_t res = vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+        vst1q_u8(dst, vminq_u8(vmaxq_u8(res, vminq_u8(b, c)), vmaxq_u8(b, c)));
 #else
         for (int k = 0; k < GROUP; k++) {
             const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
@@ -107,7 +109,8 @@ static inline uint8x16_t filter16(uint8x16_t a, uint8x16_t b, uint8x16_t c, uint
     uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, t->w[1]), c, t->w[2]);
     lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(t->w[0])), vget_low_u8(d), vget_low_u8(t->w[3])));
     hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, t->w[0]), d, t->w[3]));
-    return vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+    const uint8x16_t res = vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+    return vminq_u8(vmaxq_u8(res, vminq_u8(b, c)), vmaxq_u8(b, c));
 }
 #endif
 
@@ -136,12 +139,11 @@ static void across3(const uint8_t *src, int in, uint8_t *dst) {
 #endif
 }
 
-#define OSD_WHITE 225                   /* the text is brighter than nearly all of a camera's picture, */
+#define OSD_WHITE 210                   /* the text is brighter than nearly all of a camera's picture (the filters add no overshoot to it), */
 #define OSD_BLACK 80                    /* and has a black edge in the same line */
 #define OSD_SURE  16
 
-PER_WIDTH void find_text(scaler_t *s, int l, int width) {
-    const uint8_t *p = s->across[0] + (size_t)l * width;
+PER_WIDTH void find_text_from(scaler_t *s, const uint8_t *p, int l, int width) {
     uint8_t *text = s->text[l];
     unsigned n = 0;
     int b = 0;
@@ -179,9 +181,144 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
     s->white[0][l] = (uint16_t)n;
 }
 
+PER_WIDTH void find_text(scaler_t *s, int l, int width) {
+    find_text_from(s, s->across[0] + (size_t)l * width, l, width);
+}
+
+/* ---- 4-field motion-adaptive weave + halo-free 3x3 CAS (bit-exact C and NEON) ---- */
+#define WEAVE_THRESH 24
+#define CAS_GAIN_Q4  10
+
+static void synthesize_mid_row(const uint8_t *y_prev, const uint8_t *y_cur, const uint8_t *y_opp,
+                               const uint8_t *y_p2_prev, const uint8_t *y_p2_cur, const uint8_t *y_p3_opp,
+                               uint8_t *out_mid) {
+    const int half_t = WEAVE_THRESH >> 1;
+    const int have_t2 = (y_p2_prev != NULL && y_p2_cur != NULL);
+    const int have_t3 = (have_t2 && y_p3_opp != NULL);
+    int x = 0;
+#ifdef __ARM_NEON
+    const uint8x16_t v_half = vdupq_n_u8((uint8_t)half_t);
+    const uint8x16_t v_thr  = vdupq_n_u8((uint8_t)WEAVE_THRESH);
+    for (; x + 16 <= FIELD_W; x += 16) {
+        const uint8x16_t vp   = vld1q_u8(y_prev + x);
+        const uint8x16_t vc   = vld1q_u8(y_cur + x);
+        const uint8x16_t vw   = vld1q_u8(y_opp + x);
+        const uint8x16_t vbob = vrhaddq_u8(vp, vc);
+        uint8x16_t vdif;
+        if (have_t2) {
+            vdif = vmaxq_u8(vabdq_u8(vp, vld1q_u8(y_p2_prev + x)),
+                            vabdq_u8(vc, vld1q_u8(y_p2_cur + x)));
+            if (have_t3) vdif = vmaxq_u8(vdif, vabdq_u8(vw, vld1q_u8(y_p3_opp + x)));
+        } else {
+            vdif = vabdq_u8(vw, vbob);
+        }
+        const uint8x16_t vmid = vrhaddq_u8(vw, vbob);
+        const uint8x16_t res  = vbslq_u8(vcleq_u8(vdif, v_half), vw,
+                                         vbslq_u8(vcgeq_u8(vdif, v_thr), vbob, vmid));
+        vst1q_u8(out_mid + x, res);
+    }
+#endif
+    for (; x < FIELD_W; x++) {
+        const int vp = y_prev[x], vc = y_cur[x], vw = y_opp[x];
+        const int bob = (vp + vc + 1) >> 1;
+        int diff;
+        if (have_t2) {
+            int m0 = vp - y_p2_prev[x]; if (m0 < 0) m0 = -m0;
+            int m1 = vc - y_p2_cur[x];  if (m1 < 0) m1 = -m1;
+            diff = m0 > m1 ? m0 : m1;
+            if (have_t3) {
+                int m2 = vw - y_p3_opp[x]; if (m2 < 0) m2 = -m2;
+                if (m2 > diff) diff = m2;
+            }
+        } else {
+            diff = vw - bob; if (diff < 0) diff = -diff;
+        }
+        out_mid[x] = (uint8_t)(diff <= half_t ? vw : diff >= WEAVE_THRESH ? bob : ((vw + bob + 1) >> 1));
+    }
+}
+
+static void cas_sharpen_row(const uint8_t *y_above, const uint8_t *y_cur, const uint8_t *y_below,
+                            uint8_t *y_out, int core) {
+    y_out[0] = y_cur[0];
+    y_out[FIELD_W - 1] = y_cur[FIELD_W - 1];
+    int x = 1;
+#ifdef __ARM_NEON
+    const int16x8_t v_gain  = vdupq_n_s16(CAS_GAIN_Q4);
+    const int16x8_t v_core  = vdupq_n_s16((int16_t)core);
+    const int16x8_t v_zero  = vdupq_n_s16(0);
+    const int16x8_t v_two   = vdupq_n_s16(2);
+    const int16x8_t v_lo16  = vdupq_n_s16(16);
+    const int16x8_t v_hi235 = vdupq_n_s16(235);
+    for (; x + 8 < FIELD_W; x += 8) {
+        const int16x8_t vc = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y_cur + x)));
+        const int16x8_t vn = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y_above + x)));
+        const int16x8_t vs = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y_below + x)));
+        const int16x8_t vw = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y_cur + x - 1)));
+        const int16x8_t ve = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(y_cur + x + 1)));
+
+        const int16x8_t mn = vminq_s16(vc, vminq_s16(vminq_s16(vn, vs), vminq_s16(vw, ve)));
+        const int16x8_t mx = vmaxq_s16(vc, vmaxq_s16(vmaxq_s16(vn, vs), vmaxq_s16(vw, ve)));
+
+        const int16x8_t avg   = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(vn, vs), vaddq_s16(vw, ve)), v_two), 2);
+        const int16x8_t diff  = vsubq_s16(vc, avg);
+        const int16x8_t cored = vaddq_s16(vmaxq_s16(vsubq_s16(diff, v_core), v_zero),
+                                          vminq_s16(vaddq_s16(diff, v_core), v_zero));
+        const int16x8_t peak  = vaddq_s16(vc, vshrq_n_s16(vmulq_s16(cored, v_gain), 4));
+        const int16x8_t lo    = vmaxq_s16(v_lo16, mn);
+        const int16x8_t hi    = vminq_s16(v_hi235, mx);
+        vst1_u8(y_out + x, vqmovun_s16(vminq_s16(vmaxq_s16(peak, lo), hi)));
+    }
+#endif
+    for (; x + 1 < FIELD_W; x++) {
+        const int c = y_cur[x], n = y_above[x], s_ = y_below[x], w = y_cur[x - 1], e = y_cur[x + 1];
+        int mn = c, mx = c;
+        if (n  < mn) mn = n;
+        if (s_ < mn) mn = s_;
+        if (w  < mn) mn = w;
+        if (e  < mn) mn = e;
+        if (n  > mx) mx = n;
+        if (s_ > mx) mx = s_;
+        if (w  > mx) mx = w;
+        if (e  > mx) mx = e;
+        const int diff = c - ((n + s_ + w + e + 2) >> 2);
+        const int cored = diff > core ? diff - core : diff < -core ? diff + core : 0;
+        int peak = c + ((cored * CAS_GAIN_Q4) >> 4);
+        const int lo = mn < 16 ? 16 : mn, hi = mx > 235 ? 235 : mx;
+        if (peak < lo) peak = lo; else if (peak > hi) peak = hi;
+        y_out[x] = (uint8_t)peak;
+    }
+}
+
+static inline void blend_row(uint8_t *dst, const uint8_t *a, const uint8_t *b, int width, int w) {
+    if (w <= 0) { memcpy(dst, a, (size_t)width); return; }
+    int x = 0;
+#ifdef __ARM_NEON
+    const uint8x8_t wa = vdup_n_u8((uint8_t)(256 - w)), wb = vdup_n_u8((uint8_t)w);
+    for (; x + 16 <= width; x += 16) {
+        const uint8x16_t va = vld1q_u8(a + x), vb = vld1q_u8(b + x);
+        const uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(va), wa), vget_low_u8(vb), wb);
+        const uint16x8_t hi = vmlal_u8(vmull_u8(vget_high_u8(va), wa), vget_high_u8(vb), wb);
+        vst1q_u8(dst + x, vrshrn_high_n_u16(vrshrn_n_u16(lo, 8), hi, 8));
+    }
+#endif
+    const int wa_s = 256 - w;
+    for (; x < width; x++) dst[x] = (uint8_t)((wa_s * a[x] + w * b[x] + 128) >> 8);
+}
+
 static void build_taps(scaler_t *s, int h);
 
 void picture_begin(scaler_t *s, const field_t *f) {
+    if (s->h == 0) {
+        s->hist_cur = 0;
+        memset(s->hist_h, 0, sizeof s->hist_h);
+        s->use_weave = 0;
+    } else {
+        s->hist_h[s->hist_cur] = s->hist_lines == s->h ? s->h : 0;     /* dropped, all or in part: the slot holds older lines */
+        s->hist_lower[s->hist_cur] = (uint8_t)(s->lower != 0);
+        s->hist_cur = (s->hist_cur + 1) & 3;
+        const int s1 = (s->hist_cur + 3) & 3;
+        s->use_weave = (s->hist_h[s1] == f->h && s->hist_lower[s1] != (uint8_t)(f->lower != 0));
+    }
     if (s->h == f->h && s->lower != f->lower) {
         /* not filled in yet for this field: white[0] is the last field's, white[1] the one's before */
         const uint16_t *up = s->white[s->lower ? 1 : 0], *low = s->white[s->lower ? 0 : 1];
@@ -193,26 +330,70 @@ void picture_begin(scaler_t *s, const field_t *f) {
         if (higher * 5 < same * 4 && s->osd < OSD_SURE) s->osd++;
         else if (same * 5 < higher * 4 && s->osd > -OSD_SURE) s->osd--;
     }
+    s->hist_lines = 0;
     memcpy(s->white[1], s->white[0], sizeof s->white[0]);
     if (s->taps_h != f->h) build_taps(s, f->h);
     s->h = f->h;
     s->lower = f->lower;
 }
 
+PER_WIDTH void hscale_y(const uint8_t *src, uint8_t *dst, int width) {
+    if (width == PIC_WIDE) across3(src, FIELD_W, dst);
+    else across(src, FIELD_W, dst, &g_luma, PIC_W / GROUP);
+}
+
 PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1, int width) {
+    const int cur = s->hist_cur & 3;
+    const int s1 = (cur + 3) & 3, s2 = (cur + 2) & 3, s3 = (cur + 1) & 3;
+    const int have_t2 = s->use_weave && s->hist_h[s2] == f->h && s->hist_lower[s2] == (uint8_t)(f->lower != 0);
+    const int have_t3 = have_t2 && s->hist_h[s3] == f->h && s->hist_lower[s3] == s->hist_lower[s1];
+
+    const int need_raw_across = !s->use_weave || s->osd > 0;
     for (int l = line0; l < line1; l++) {
         const size_t at = (size_t)l * width;
-        if (width == PIC_WIDE) across3(f->y[l], FIELD_W, s->across[0] + at);
-        else across(f->y[l], FIELD_W, s->across[0] + at, &g_luma, PIC_W / GROUP);
-        find_text(s, l, width);
+        memcpy(s->hist_y[cur][l], f->y[l], FIELD_W);
+        if (need_raw_across) {
+            hscale_y(f->y[l], s->across[0] + at, width);
+            find_text(s, l, width);
+        }
         for (int p = 0; p < 2; p++)
             if (width == PIC_WIDE) across3(f->c[p][l], FIELD_W / 2, s->across[1 + p] + at);
             else across(f->c[p][l], FIELD_W / 2, s->across[1 + p] + at, &g_chroma, PIC_W / 2 / GROUP);
+
+        if (s->use_weave && l > 0) {
+            const int opp_row = f->lower ? l : (l - 1);
+            const uint8_t *p2_prev = have_t2 ? s->hist_y[s2][l - 1] : NULL;
+            const uint8_t *p2_cur  = have_t2 ? s->hist_y[s2][l]     : NULL;
+            const uint8_t *p3_opp  = have_t3 ? s->hist_y[s3][opp_row] : NULL;
+            uint8_t mid_raw[FIELD_W], cas_tmp[FIELD_W];
+
+            synthesize_mid_row(f->y[l - 1], f->y[l], s->hist_y[s1][opp_row],
+                               p2_prev, p2_cur, p3_opp, mid_raw);
+
+            const int core = (f->noise[l] > 0 || f->noise[l - 1] > 0) ? 20 : 10;
+            cas_sharpen_row(f->y[l - 1], mid_raw, f->y[l], cas_tmp, core);
+            hscale_y(cas_tmp, s->weave_mid + at, width);
+
+            const uint8_t *above_prev = (l > 1) ? s->prev_mid_raw : f->y[0];
+            cas_sharpen_row(above_prev, f->y[l - 1], mid_raw, cas_tmp, core);
+            hscale_y(cas_tmp, s->weave_cur + (size_t)(l - 1) * width, width);
+            if (!need_raw_across) find_text_from(s, s->weave_cur + (size_t)(l - 1) * width, l - 1, width);
+
+            memcpy(s->prev_mid_raw, mid_raw, FIELD_W);
+            if (l == f->h - 1) {
+                cas_sharpen_row(mid_raw, f->y[l], f->y[l], cas_tmp, core);
+                hscale_y(cas_tmp, s->weave_cur + at, width);
+                if (!need_raw_across) find_text_from(s, s->weave_cur + at, l, width);
+            }
+        }
     }
 }
 ONE_WIDTH void across_43(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_W); }
 ONE_WIDTH void across_169(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_WIDE); }
-void picture_across(scaler_t *s, const field_t *f, int line0, int line1) { (g_width == PIC_WIDE ? across_169 : across_43)(s, f, line0, line1); }
+void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
+    (g_width == PIC_WIDE ? across_169 : across_43)(s, f, line0, line1);
+    if (line0 == s->hist_lines) s->hist_lines = line1;
+}
 
 /* Where an output row lies among the field's lines: the two fields sit half a field line apart. */
 static double row_pos(int h, int lower, int row, int rows) { return ((row + 0.5) * 2 * h / rows - 0.5 - (lower ? 1 : 0)) / 2; }
@@ -232,6 +413,22 @@ static void build_taps(scaler_t *s, int h) {
         for (int row = 0; row < PIC_H; row++) {
             s->luma[lower][row] = row_tap(h, lower, row, PIC_H, 0);
             s->text_taps[lower][row] = row_tap(h, lower, row, PIC_H, TEXT_MOVE(lower));
+            double pos = row_pos(h, lower, row, PIC_H);
+            if (pos <= 0.0) {
+                s->weave[lower][row] = (weave_tap_t){ 0, 0, 0 };
+            } else if (pos >= (double)(h - 1)) {
+                s->weave[lower][row] = (weave_tap_t){ (int16_t)(h - 1), 0, 0 };
+            } else {
+                const int l0 = (int)floor(pos);
+                int wy = (int)lround((pos - (double)l0) * 256.0);
+                if (wy >= 256) {
+                    s->weave[lower][row] = (weave_tap_t){ (int16_t)(l0 + 1), 0, 0 };
+                } else if (wy < 128) {
+                    s->weave[lower][row] = (weave_tap_t){ (int16_t)l0, 0, (uint8_t)(wy << 1) };
+                } else {
+                    s->weave[lower][row] = (weave_tap_t){ (int16_t)l0, 1, (uint8_t)((wy - 128) << 1) };
+                }
+            }
         }
         for (int row = 0; row < PIC_H / 2; row++) s->chroma[lower][row] = row_tap(h, lower, row, PIC_H / 2, 0);
         for (int from = 0; from < PIC_H; from += 2)     /* two rows share one of the colours; the second needs the later line */
@@ -330,7 +527,22 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
     const uint8_t *r[4], *q[4];
     text_blocks_t text = { .line = -FIELD_H };
     const int lower = f->lower != 0;
-    for (int row = row0, k; row < row1; row += k) {
+    if (s->use_weave) {
+        for (int row = row0; row < row1; row++) {
+            const weave_tap_t wt = s->weave[lower][row];
+            const int l1 = wt.l0 + 1 < f->h ? wt.l0 + 1 : f->h - 1;
+            const uint8_t *a = wt.half ? (s->weave_mid + (size_t)l1 * width)
+                                       : (s->weave_cur + (size_t)wt.l0 * width);
+            const uint8_t *b = wt.half ? (s->weave_cur + (size_t)l1 * width)
+                                       : (s->weave_mid + (size_t)l1 * width);
+            uint8_t *o = y + (size_t)row * stride;
+            blend_row(o, a, b, width, wt.w);
+            if (s->osd <= 0) continue;
+            const int line = s->luma[lower][row].line;
+            if (text.line != line) text_blocks(s, f, line, &text, width);
+            if (text.n) text_row(s, f, row, &text, o, width);
+        }
+    } else for (int row = row0, k; row < row1; row += k) {
         const row_tap_t *rt = &s->luma[lower][row];
         for (k = 1; k < ROWS_MAX && row + k < row1 && rt[k].line == rt[0].line; k++) {}
         int line;

@@ -158,11 +158,14 @@ typedef struct {
     float    burst_prev_s;
     uint32_t burst_prev_line;
     int      burst_prev_valid;
-    float    burst_prev2_c;    /* ... and the one before it: PAL's burst has the same phase in every second line */
-    float    burst_prev2_s;
-    int      burst_prev2_valid;
     float    burst_amp_ema;    /* smoothed burst amplitude for automatic color control */
-    int      burst_vote;       /* lines in a row whose burst agreed with the one before (PAL: the one before that; leaky) */
+    float    pll_c, pll_s;     /* burst phase loop: the mean burst's direction in the LO frame (PAL: without the swing) */
+    float    pll_f;            /* ... and its turn per line, rad: how far the camera's crystal is off */
+    int      pll_n;            /* lines it has followed, 0 = start again */
+    int      pll_off;          /* the last burst was more than 60 deg off, to this side */
+    uint32_t pll_line;
+    float    burst_q;          /* how well bursts agree with the loop's prediction: 1 = always, 0 = noise */
+    int      color_on;         /* color killer, with hysteresis on burst_q */
     int      pal_parity;       /* saturating vote: which line parity carries +V */
     int16_t  pal_prev[3][CVBS_CHROMA_MAX];  /* PAL delay line: previous line's R/G/B color offsets */
     uint32_t pal_prev_line;

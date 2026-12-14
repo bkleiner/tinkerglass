@@ -61,13 +61,24 @@ extern int g_hold_lost;                 /* the setting hold_lost_lines */
  * Whether it applies is seen from the white pixels per line of successive fields. */
 #define OSD_BLOCK 16
 typedef struct { int16_t line; uint8_t w[4]; } row_tap_t;    /* the filter's top line but one, weights */
+typedef struct { int16_t l0; uint8_t half, w; } weave_tap_t; /* 0: blend cur[l0]->mid[l0+1], 1: mid[l0+1]->cur[l0+1]; w in 0..255 */
 typedef struct {
     uint8_t across[3][FIELD_H * PIC_WIDE];  /* Y, Cb, Cr; a line every `width` bytes */
+    uint8_t weave_cur[FIELD_H * PIC_WIDE];  /* CAS-sharpened + h-scaled current-field luma rows */
+    uint8_t weave_mid[FIELD_H * PIC_WIDE];  /* 4-field motion-adaptive + CAS mid-rows (between l-1 and l) */
+    uint8_t hist_y[4][FIELD_H][FIELD_W];    /* 4-field raw luma history for motion-adaptive weave */
+    uint8_t prev_mid_raw[FIELD_W];          /* native 640-px mid-row from line l-1 for 3x3 CAS */
+    int     hist_h[4];                      /* height stored in each history slot (0 = empty) */
+    uint8_t hist_lower[4];                  /* parity stored in each history slot */
+    int     hist_lines;                     /* the current field's lines that are in its slot */
+    int     hist_cur;                       /* current field's history slot in [0..3] */
+    int     use_weave;                      /* 1 when valid opposite-parity history is available */
     uint8_t text[FIELD_H][PIC_WIDE / OSD_BLOCK];
     uint16_t white[2][FIELD_H];             /* per line: this field's and the one before */
     int h, lower, osd;                      /* osd > 0: the rule applies */
     int taps_h;                             /* field height the tables below are for */
     row_tap_t luma[2][PIC_H], text_taps[2][PIC_H], chroma[2][PIC_H / 2];  /* by lower */
+    weave_tap_t weave[2][PIC_H];            /* by lower: 480i/576i vertical blend taps */
     int16_t need[2][2][PIC_H / 2];          /* [lower][osd > 0][row / 2]: picture_ready's lowest line */
 } scaler_t;                                 /* one per thread of use */
 /* Before the field's first line */

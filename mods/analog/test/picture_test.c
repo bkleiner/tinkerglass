@@ -62,7 +62,8 @@ static void bursts(void) {
 /* Every pixel across by the rule itself: the cubic filter at the pixel's place, the edges repeated */
 static void across_by_rule(void) {
     int bad = 0;
-    for (int p = 0; p < 3; p++) for (int l = 0; l < f.h; l++) for (int x = 0, out_w = p ? width / 2 : width, in = p ? FIELD_W / 2 : FIELD_W; x < out_w; x++) {
+    const int p0 = (s.use_weave && s.osd <= 0) ? 1 : 0;
+    for (int p = p0; p < 3; p++) for (int l = 0; l < f.h; l++) for (int x = 0, out_w = p ? width / 2 : width, in = p ? FIELD_W / 2 : FIELD_W; x < out_w; x++) {
         const uint8_t *src = p ? f.c[p - 1][l] : f.y[l];
         const double at = (x + 0.5) * in / out_w - 0.5;
         const int x0 = (int)floor(at);
@@ -134,6 +135,80 @@ static void pictures(int w, uint32_t want_sum) {
         CHECK(!bad, "%d lines, lower %d, text %d: %d rows differ", f.h, f.lower, g.osd, bad);
     }
 
+    /* Streaming 4-field weave: growing opposite-parity field must match whole-field weave bit-for-bit */
+    for (int lower = 0; lower < 2; lower++) {
+        static field_t f0, f1;
+        static scaler_t gw, gg;
+        static uint8_t want[STRIDE * PIC_H * 3 / 2], got[sizeof want];
+        f0.h = f1.h = 240;
+        f0.lower = lower ^ 1; f1.lower = lower;
+        memset(f0.noise, 0, sizeof f0.noise); memset(f1.noise, 0, sizeof f1.noise);
+        for (int l = 0; l < 240; l++) for (int x = 0; x < FIELD_W; x++) {
+            f0.y[l][x] = (uint8_t)(20 + ((l * 7 + x * 3) % 200));
+            f1.y[l][x] = (uint8_t)(20 + ((l * 7 + x * 3 + 3) % 200));
+            f0.c[0][l][x / 2] = f1.c[0][l][x / 2] = 128;
+            f0.c[1][l][x / 2] = f1.c[1][l][x / 2] = 128;
+        }
+        memset(&gw, 0, sizeof gw);
+        picture_begin(&gw, &f0); picture_across(&gw, &f0, 0, 240);
+        picture_begin(&gw, &f1); picture_across(&gw, &f1, 0, 240);
+        CHECK(gw.use_weave == 1, "weave active on opposite-parity field");
+        picture_down(&gw, &f1, want, want + STRIDE * PIC_H, STRIDE, 0, PIC_H);
+
+        memset(&gg, 0, sizeof gg);
+        picture_begin(&gg, &f0); picture_across(&gg, &f0, 0, 240);
+        f = f1;
+        memset(f.y, 0x77, sizeof f.y); memset(f.c, 0x77, sizeof f.c);
+        picture_begin(&gg, &f);
+        int rows = 0;
+        for (int l = 0, e; l < 240; l = e) {
+            e = l + 1 + rand() % 6;
+            if (e > 240) e = 240;
+            memcpy(f.y[l], f1.y[l], (size_t)(e - l) * FIELD_W);
+            for (int p = 0; p < 2; p++) memcpy(f.c[p][l], f1.c[p][l], (size_t)(e - l) * FIELD_W / 2);
+            picture_across(&gg, &f, l, e);
+            const int r = picture_ready(&gg, &f, rows, e);
+            if (r > rows) picture_down(&gg, &f, got, got + STRIDE * PIC_H, STRIDE, rows, r);
+            rows = r;
+        }
+        int bad = 0;
+        for (int r = 0; r < PIC_H * 3 / 2; r++) bad += memcmp(want + r * STRIDE, got + r * STRIDE, width) != 0;
+        CHECK(rows == PIC_H && !bad, "weave growing lower=%d: rows=%d bad=%d", lower, rows, bad);
+    }
+
+    /* A field that got no buffer, or only for some of its lines, is no history: the one after it is not woven with what
+     * its slot held before */
+    for (int done = 0; done <= 120; done += 120) {
+        static scaler_t g;
+        memset(&g, 0, sizeof g);
+        f.h = 240;
+        memset(f.c, 128, sizeof f.c); memset(f.noise, 0, sizeof f.noise); memset(f.y, 60, sizeof f.y);
+        for (int i = 0; i < 6; i++) { f.lower = i & 1; picture_begin(&g, &f); picture_across(&g, &f, 0, 240); }
+        CHECK(g.use_weave, "whole fields are woven");
+        f.lower = 0; picture_begin(&g, &f); picture_across(&g, &f, 0, done);
+        f.lower = 1; picture_begin(&g, &f);
+        CHECK(!g.use_weave, "woven with a field of which %d lines were scaled", done);
+        picture_across(&g, &f, 0, 240);
+        f.lower = 0; picture_begin(&g, &f);
+        CHECK(g.use_weave, "and the next has a whole one before it again");
+    }
+
+    /* The OSD chip's text, one line higher in lower fields, is found also where its white is a little below full */
+    for (int white = 213; white <= 235; white += 22) {
+        static scaler_t g;
+        memset(&g, 0, sizeof g);
+        memset(f.c, 128, sizeof f.c); memset(f.noise, 0, sizeof f.noise);
+        for (int i = 0; i < 60; i++) {
+            f.h = 240; f.lower = i & 1;
+            memset(f.y, 110, sizeof f.y);
+            for (int l = 10; l < 230; l += 20) for (int x = 40; x < 600; x += 50) for (int k = 0; k < 6; k++) {
+                memset(&f.y[l + k - f.lower][x], 16, 9); memset(&f.y[l + k - f.lower][x + 2], white, 5);
+            }
+            picture_begin(&g, &f); picture_across(&g, &f, 0, 240);
+        }
+        CHECK(g.osd == OSD_SURE, "%d wide, text of %d: osd %d", width, white, g.osd);
+    }
+
     /* A slope seen by both fields of one frame must land on the same rows: no bobbing */
     for (int h = 240; h <= 288; h += 48) {
         int at[2][PIC_H];
@@ -178,8 +253,8 @@ static void pictures(int w, uint32_t want_sum) {
 }
 
 int main(void) {
-    pictures(PIC_W, 0xfab9dd1du);
-    pictures(PIC_WIDE, 0xdc6c90a7u);
+    pictures(PIC_W, 0xa67af545u);
+    pictures(PIC_WIDE, 0x5126d75eu);
 
     /* Field order */
     parity_t p = { 0 };

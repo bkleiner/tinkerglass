@@ -19,7 +19,7 @@ static void signal_line(int pal, float span) {
     d.detected_std = pal ? CVBS_STD_PAL : CVBS_STD_NTSC;
     d.sync_h_ema = span / SPAN_PER_SYNC[pal];
     d.cur_line = 30;
-    d.burst_vote = BURST_VOTE_MAX;
+    d.burst_q = 1;
 }
 
 static double now(void) {

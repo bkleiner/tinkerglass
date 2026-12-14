@@ -67,12 +67,18 @@
 #define STD_FIELDS 4    /* fields before the other standard is believed */
 #define CVBS_BLOCK 256   /* samples per front-end block, multiple of 16 */
 
-/* Color killer: burst amplitude floor (of nominal), the agreement of two lines' bursts
- * (|A + A'|^2 / 2(|A|^2 + |A'|^2): 1 for equal phase, 0.5 for unrelated) and the votes it takes. */
+/* Burst phase loop: gains of phase and frequency once it has settled (a third of one burst's noise is left), the
+ * most the subcarrier may be off per line (rad; 100 ppm are 0.14 in NTSC, 0.18 in PAL), and the lines without
+ * a burst it goes on over */
+#define PLL_PHASE  0.2f
+#define PLL_FREQ   0.01f
+#define PLL_F_MAX  0.3f
+#define PLL_COAST  64u
+/* Color killer: burst amplitude floor (of nominal), and burst_q to switch color on and off */
 #define BURST_MIN_REL   0.2f
-#define BURST_COHERENT  0.8f
-#define BURST_VOTES     3
-#define BURST_VOTE_MAX  8
+#define BURST_Q_RATE    0.0625f
+#define BURST_Q_ON      0.5f
+#define BURST_Q_OFF     0.3f
 
 /* atan(a) ~ a * (K0 + K1 a^2) on [0, 1]: max error 5e-3 rad (0.25% of a 2 rad video
  * swing); with CVBS_ATAN_TERMS=3, 6e-4 rad. */
@@ -134,8 +140,9 @@ static const float BURST_NOM[2] = { 0.2f, 0.2142857f };
 /* Blanking->white span as a multiple of the sync pulse height: NTSC 100/40 IRE, PAL 700/300 mV */
 static const float SPAN_PER_SYNC[2] = { 2.5f, 2.3333333f };
 
-/* Black above blanking, as a part of that span: NTSC's 7.5 IRE setup */
-static const float SETUP[2] = { 0.075f, 0.0f };
+/* Black above blanking: modern analog FPV cameras (NTSC-J / CMOS and PAL) put black at
+ * 0 IRE (blanking level), not 1953 broadcast 7.5 IRE setup. */
+static const float SETUP[2] = { 0.0f, 0.0f };
 
 /* ====================================================================================
  * Kernel 1: FM discriminator
@@ -722,6 +729,109 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
     }
 }
 
+#ifdef CVBS_OUT_YUV
+/* Post-decode chroma cleanup on the 640-px YUV line:
+ *   1. Light 3-tap horizontal [1,2,1]/4 filter removes nearest-neighbor dec=4 chroma stair-stepping.
+ *   2. Cross-color suppressor: no color where near-black (Y<=40, none left; from 56 all of it) and
+ *      near-white (Y>=216; up to 200 all of it) meet within 3 pixels, in this line and the one above,
+ *      as in the OSD's text. The size of the edge alone does not tell: a red gate (Y=63) before the sky has one too.
+ *   3. Dark-shadow (Y=18..40) taper against FM chroma confetti, for weak chroma only (up to 24 from grey,
+ *      from 56 none of it): pure blue is as dark as a shadow (Y=32). Peak-white (Y=224..234) taper for
+ *      the insides of the OSD's strokes. */
+static void clean_chroma_line(const uint8_t *y_row, const uint8_t *prev_y,
+                              uint8_t *cb, uint8_t *cr)
+{
+    enum { CW = CVBS_OUT_W / 2 };
+    uint8_t tc0[CW], tc1[CW];
+    memcpy(tc0, cb, CW);
+    memcpy(tc1, cr, CW);
+
+    int cx = 2;
+#if CVBS_NEON
+    const int16x8_t v0   = vdupq_n_s16(0);
+    const int16x8_t v2   = vdupq_n_s16(2);
+    const int16x8_t v3   = vdupq_n_s16(3);
+    const int16x8_t v6   = vdupq_n_s16(6);
+    const int16x8_t v18  = vdupq_n_s16(18);
+    const int16x8_t v64  = vdupq_n_s16(64);
+    const int16x8_t v24  = vdupq_n_s16(24);
+    const int16x8_t v40  = vdupq_n_s16(40);
+    const int16x8_t v128 = vdupq_n_s16(128);
+    const int16x8_t v216 = vdupq_n_s16(216);
+    const int16x8_t v234 = vdupq_n_s16(234);
+    for (; cx + 8 + 2 <= CW; cx += 8) {
+        int16x8_t um1 = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(tc0 + cx - 1)));
+        int16x8_t u0  = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(tc0 + cx)));
+        int16x8_t up1 = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(tc0 + cx + 1)));
+        int16x8_t uf  = vshrq_n_s16(vaddq_s16(vaddq_s16(um1, up1), vaddq_s16(vshlq_n_s16(u0, 1), v2)), 2);
+
+        int16x8_t vm1 = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(tc1 + cx - 1)));
+        int16x8_t v0s = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(tc1 + cx)));
+        int16x8_t vp1 = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(tc1 + cx + 1)));
+        int16x8_t vf  = vshrq_n_s16(vaddq_s16(vaddq_s16(vm1, vp1), vaddq_s16(vshlq_n_s16(v0s, 1), v2)), 2);
+
+        const int x = cx << 1;
+        const uint8x8x2_t yp = vld2_u8(y_row + x);
+        const uint8x8_t ye  = yp.val[0];
+        const uint8x8_t yo  = yp.val[1];
+        const uint8x8_t ym  = vhadd_u8(ye, yo);
+        uint8x8_t lo8 = ye, hi8 = ye;
+        static const int8_t at[4] = { -3, -1, 1, 2 };      /* pairs: x - 3 to x + 3 */
+        for (int i = 0; i < 4; i++) {
+            const uint8x8x2_t a = vld2_u8(y_row + x + at[i]);
+            lo8 = vmin_u8(lo8, vmin_u8(a.val[0], a.val[1]));
+            hi8 = vmax_u8(hi8, vmax_u8(a.val[0], a.val[1]));
+            if (!prev_y) continue;
+            const uint8x8x2_t b = vld2_u8(prev_y + x + at[i]);
+            lo8 = vmin_u8(lo8, vmin_u8(b.val[0], b.val[1]));
+            hi8 = vmax_u8(hi8, vmax_u8(b.val[0], b.val[1]));
+        }
+        const int16x8_t v_lo   = vreinterpretq_s16_u16(vmovl_u8(lo8));
+        const int16x8_t v_hi   = vreinterpretq_s16_u16(vmovl_u8(hi8));
+        const int16x8_t du0    = vsubq_s16(uf, v128), dv0 = vsubq_s16(vf, v128);
+        const int16x8_t v_sat  = vmaxq_s16(vabsq_s16(du0), vabsq_s16(dv0));
+        const int16x8_t v_ym   = vreinterpretq_s16_u16(vmovl_u8(ym));
+        const int16x8_t g_e    = vminq_s16(vmaxq_s16(vshlq_n_s16(vmaxq_s16(vsubq_s16(v_lo, v40), vsubq_s16(v216, v_hi)), 2), v0), v64);
+        const int16x8_t g_lo   = vminq_s16(vmaxq_s16(vmaxq_s16(vmulq_s16(vsubq_s16(v_ym, v18), v3),
+                                                               vshlq_n_s16(vsubq_s16(v_sat, v24), 1)), v0), v64);
+        const int16x8_t g_hi   = vminq_s16(vmaxq_s16(vmulq_s16(vsubq_s16(v234, v_ym), v6), v0), v64);
+        const int16x8_t g_q6   = vminq_s16(g_e, vminq_s16(g_lo, g_hi));
+
+        const int16x8_t du = vshrq_n_s16(vmulq_s16(du0, g_q6), 6);
+        const int16x8_t dv = vshrq_n_s16(vmulq_s16(dv0, g_q6), 6);
+        vst1_u8(cb + cx, vqmovun_s16(vaddq_s16(v128, du)));
+        vst1_u8(cr + cx, vqmovun_s16(vaddq_s16(v128, dv)));
+    }
+#endif
+    for (; cx + 2 <= CW; cx++) {
+        const int uf = (tc0[cx - 1] + (tc0[cx] << 1) + tc0[cx + 1] + 2) >> 2;
+        const int vf = (tc1[cx - 1] + (tc1[cx] << 1) + tc1[cx + 1] + 2) >> 2;
+        const int x = cx << 1;
+        const int ye = y_row[x], yo = y_row[x + 1];
+        const int ym = (ye + yo) >> 1;
+        int lo = ye, hi = ye;
+        for (int k = x - 3; k <= x + 3; k++) {
+            if (y_row[k] < lo) lo = y_row[k];
+            if (y_row[k] > hi) hi = y_row[k];
+            if (prev_y && prev_y[k] < lo) lo = prev_y[k];
+            if (prev_y && prev_y[k] > hi) hi = prev_y[k];
+        }
+        const int su = uf < 128 ? 128 - uf : uf - 128, sv = vf < 128 ? 128 - vf : vf - 128, sat = su > sv ? su : sv;
+        int g_e = (lo - 40 > 216 - hi ? lo - 40 : 216 - hi) * 4;
+        if (g_e < 0) g_e = 0; else if (g_e > 64) g_e = 64;
+        int g_lo = (ym - 18) * 3;
+        if (g_lo < (sat - 24) * 2) g_lo = (sat - 24) * 2;
+        if (g_lo < 0) g_lo = 0; else if (g_lo > 64) g_lo = 64;
+        int g_hi = (234 - ym) * 6; if (g_hi < 0) g_hi = 0; else if (g_hi > 64) g_hi = 64;
+        int g = g_e;
+        if (g_lo < g) g = g_lo;
+        if (g_hi < g) g = g_hi;
+        cb[cx] = (uint8_t)(128 + (((uf - 128) * g) >> 6));
+        cr[cx] = (uint8_t)(128 + (((vf - 128) * g) >> 6));
+    }
+}
+#endif
+
 /* ====================================================================================
  * Tables
  * ==================================================================================== */
@@ -1052,7 +1162,95 @@ static void advance_line(fm_cvbs_demod_t *d, int n_samples)
         d->lo_rot_c = 1.0f;
         d->lo_rot_s = 0.0f;
         d->burst_prev_valid = 0;
+        d->pll_n = 0;
     }
+}
+
+static inline float root(float v)
+{
+#if CVBS_NEON
+    return vget_lane_f32(vsqrt_f32(vdup_n_f32(v)), 0);
+#else
+    return v > 0 ? __builtin_sqrtf(v) : 0;
+#endif
+}
+
+/* ====================================================================================
+ * Burst phase loop. In the free-running LO's frame the bursts of a camera stand still, or turn slowly and
+ * evenly if its crystal is off: a loop of second order follows them, with the gains of a Kalman filter while it
+ * settles. A = (ar, ai) is this line's burst, M its sum with the last line's, in which PAL's swing of
+ * +/-45 deg cancels. Sets PAL's V switch.
+ * ==================================================================================== */
+static void pll_turn(fm_cvbs_demod_t *d, float a)
+{
+    const float c = 1.0f - 0.5f * a * a, s = a * (1.0f - a * a * (1.0f / 6.0f));
+    const float x = d->pll_c * c - d->pll_s * s, y = d->pll_s * c + d->pll_c * s;
+    const float g = 1.5f - 0.5f * (x * x + y * y);
+    d->pll_c = x * g;
+    d->pll_s = y * g;
+}
+
+static void burst_loop(fm_cvbs_demod_t *d, int is_pal, int plausible, int have_prev, float ar, float ai, float amp,
+                       float mr, float mi, float *v_sign)
+{
+    const uint32_t gap = d->line_ctr - d->pll_line;
+    d->pll_line = d->line_ctr;
+    if (gap > PLL_COAST || (d->pll_n > 16 && d->burst_q < 0.5f * BURST_Q_OFF)) d->pll_n = 0;
+    if (d->pll_n > 0) for (uint32_t i = 0; i < gap; i++) pll_turn(d, d->pll_f);
+
+    if (is_pal) {
+        const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
+        if (plausible && have_prev) {
+            /* BT.470: the burst's V component has the sign of the V switch,
+             * A = -|A| e^{-j s pi/4} e^{j phi0}, so Im(A * conj(-M)) has the sign s. */
+            const float rr = d->pll_n > 0 ? d->pll_c : mr, ri = d->pll_n > 0 ? d->pll_s : mi;
+            d->pal_parity += (ar * ri - ai * rr >= 0.0f) == (par > 0.0f) ? 1 : -1;
+            if (d->pal_parity > 8)  d->pal_parity = 8;
+            if (d->pal_parity < -8) d->pal_parity = -8;
+        }
+        *v_sign = (d->pal_parity >= 0) ? par : -par;
+        /* Take the swing out: turn the burst by s * 45 deg onto the -U axis */
+        const float r = INV_SQRT2_F * (ar - *v_sign * ai);
+        ai = INV_SQRT2_F * (ai + *v_sign * ar);
+        ar = r;
+    }
+
+    if (!plausible) {
+        d->burst_q -= BURST_Q_RATE * d->burst_q;
+        return;
+    }
+    if (d->pll_n == 0) {
+        /* PAL's from two lines, which does not need the V switch to be known: half a turn off, the loop would stay there */
+        const float m = have_prev && is_pal ? root(mr * mr + mi * mi) : 0.0f;
+        if (m > 0.0f) { d->pll_c = mr / m;   d->pll_s = mi / m; }
+        else          { d->pll_c = ar / amp; d->pll_s = ai / amp; }
+        d->pll_f = 0.0f;
+        d->pll_n = 1;
+        return;
+    }
+    const float inv = 1.0f / amp;
+    const float co = (ar * d->pll_c + ai * d->pll_s) * inv;
+    float e = (ai * d->pll_c - ar * d->pll_s) * inv;            /* sin of the error; beyond a quarter turn its sign */
+    if (co < 0.0f) e = e < 0.0f ? -1.0f : 1.0f;
+    d->burst_q += BURST_Q_RATE * (co - d->burst_q);
+
+    /* The subcarrier jumped (samples lost on the way): two bursts in a row are far from where the loop expects them,
+     * on the same side. It starts again from them, with the crystal's offset it knows. */
+    const int off = co > 0.5f ? 0 : e < 0.0f ? -1 : 1;
+    const int jumped = off && off == d->pll_off;
+    d->pll_off = jumped ? 0 : off;
+    if (jumped) d->pll_n = 1;
+
+    if (d->pll_n < 1000) d->pll_n++;
+    const float n = (float)d->pll_n, k = 1.0f / (n * (n + 1.0f));
+    float a = 2.0f * (2.0f * n - 1.0f) * k, b = 6.0f * k;
+    if (a < PLL_PHASE) a = PLL_PHASE;
+    if (b < PLL_FREQ) b = PLL_FREQ;
+    if (b > 0.1f) b = 0.1f;
+    pll_turn(d, a * e);
+    d->pll_f += b * e;
+    if (d->pll_f > PLL_F_MAX)  d->pll_f = PLL_F_MAX;
+    if (d->pll_f < -PLL_F_MAX) d->pll_f = -PLL_F_MAX;
 }
 
 /* ====================================================================================
@@ -1063,6 +1261,12 @@ static void advance_line(fm_cvbs_demod_t *d, int n_samples)
  * The chroma low-pass is two running means of 4 (taps 1 2 3 4 3 2 1), which nearly cancels luma's
  * low frequencies (they sit at -f_sc here). x[-16 .. n+16) is read, (e_c, e_s) is the subcarrier's
  * phase at sample 0 of the line and i0 the index of x[0] in it.
+ *
+ * That holds where the two lines show the same. At the lower edge of something with fine detail (text), half of the
+ * detail would go into the line below, which has none. So, with B the band around f_sc of this line and B' that of the
+ * other one with this line's subcarrier: the line is x - B (a notch filter), plus the detail (B - B') / 2, which is
+ * at most what this line has in the band. (Fading the detail out as well where the luma of the two lines differs by 5
+ * to 15 IRE gains nothing against the leak, and makes the edges of text soft, 2026-12-14.)
  * ==================================================================================== */
 #define COMB_LEAD 16
 static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int n, int16_t blank, float e_c, float e_s, int16_t *y)
@@ -1096,11 +1300,17 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
             int16x8_t u, w; \
             MEAN4X2(vqrdmulhq_s16(v, nc), r0, r1, r2, r3, s0_, s1_, s2_, s3_, u); \
             MEAN4X2(vqrdmulhq_s16(v, ns), q0, q1, q2, q3, t0_, t1_, t2_, t3_, w); \
-            const int16x8_t mu = HAVE ? vhaddq_s16(u, vld1q_s16(pr + (i))) : u, mw = HAVE ? vhaddq_s16(w, vld1q_s16(pi_ + (i))) : w; \
+            const int16x8_t c3 = vextq_s16(pc, nc, 5), d3 = vextq_s16(ps, ns, 5); \
+            const int16x8_t m = vqaddq_s16(vqrdmulhq_s16(u, c3), vqrdmulhq_s16(w, d3)), own = vqaddq_s16(m, m); \
+            int16x8_t l = vqsubq_s16(vextq_s16(px, nx, 5), own); \
+            if (HAVE) { \
+                const int16x8_t o = vqaddq_s16(vqrdmulhq_s16(vld1q_s16(pr + (i)), c3), vqrdmulhq_s16(vld1q_s16(pi_ + (i)), d3)); \
+                const int16x8_t v2 = vhsubq_s16(own, vqaddq_s16(o, o)); \
+                l = vqaddq_s16(l, vminq_s16(vmaxq_s16(v2, vminq_s16(own, zero)), vmaxq_s16(own, zero))); \
+            } \
             vst1q_s16(nr + (i), u); \
             vst1q_s16(ni + (i), w); \
-            const int16x8_t m = vqaddq_s16(vqrdmulhq_s16(mu, vextq_s16(pc, nc, 5)), vqrdmulhq_s16(mw, vextq_s16(ps, ns, 5))); \
-            vst1q_s16(t + (i), vqsubq_s16(vextq_s16(px, nx, 5), vqaddq_s16(m, m))); } while (0)
+            vst1q_s16(t + (i), l); } while (0)
 #define COMB_LOOP(HAVE) do { \
         int i = 0; \
         for (; i + 16 <= end; i += 16) { \
@@ -1132,11 +1342,16 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
             z[k][4][j] = (int16_t)((z[k][3][j - 2] + z[k][3][j] + 1) >> 1);
         }
         const int32_t u = z[0][4][j], w = z[1][4][j];
-        const int32_t mu = have ? hadd16(u, pr[i]) : u, mw = have ? hadd16(w, pi_[i]) : w;
+        const int32_t m = qadd16(q15mul(u, lc[j - 3]), q15mul(w, ls[j - 3])), own = qadd16(m, m);
+        int32_t l = qsub16(i >= 3 ? xp[i - 3] : 0, own);
+        if (have) {
+            const int32_t o = qadd16(q15mul(pr[i], lc[j - 3]), q15mul(pi_[i], ls[j - 3]));
+            const int32_t v2 = hsub16(own, qadd16(o, o)), lo = own < 0 ? own : 0, hi = own > 0 ? own : 0;
+            l = qadd16(l, v2 < lo ? lo : v2 > hi ? hi : v2);
+        }
         nr[i] = (int16_t)u;
         ni[i] = (int16_t)w;
-        const int32_t m = qadd16(q15mul(mu, lc[j - 3]), q15mul(mw, ls[j - 3]));
-        t[i] = (int16_t)qsub16(i >= 3 ? xp[i - 3] : 0, qadd16(m, m));
+        t[i] = (int16_t)l;
     }
 #endif
     d->comb_line[k1] = d->line_ctr;
@@ -1268,24 +1483,8 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         const float ar = br * d->lo_rot_c - bi * d->lo_rot_s;
         const float ai = br * d->lo_rot_s + bi * d->lo_rot_c;
 
-        /* Two-line mean. NTSC: halves the phase noise. PAL: the +/-45 deg swing cancels,
-         * leaving the -U axis. */
-        float mr = ar, mi = ai, coh = 0.0f;
         const int have_prev = d->burst_prev_valid && d->burst_prev_line == d->line_ctr - 1u;
-        if (have_prev) {
-            const float pa2 = d->burst_prev_c * d->burst_prev_c + d->burst_prev_s * d->burst_prev_s;
-            mr += d->burst_prev_c;
-            mi += d->burst_prev_s;
-            if (!is_pal) coh = (mr * mr + mi * mi) / (2.0f * (ar * ar + ai * ai + pa2) + 1e-20f);
-        }
-        const int have_prev2 = have_prev && d->burst_prev2_valid;
-        if (is_pal && have_prev2) {
-            const float p2r = d->burst_prev2_c, p2i = d->burst_prev2_s, sr = ar + p2r, si_ = ai + p2i;
-            coh = (sr * sr + si_ * si_) / (2.0f * (ar * ar + ai * ai + p2r * p2r + p2i * p2i) + 1e-20f);
-        }
-        d->burst_prev2_c     = d->burst_prev_c;
-        d->burst_prev2_s     = d->burst_prev_s;
-        d->burst_prev2_valid = have_prev;
+        const float mr = have_prev ? ar + d->burst_prev_c : ar, mi = have_prev ? ai + d->burst_prev_s : ai;
         d->burst_prev_c     = ar;
         d->burst_prev_s     = ai;
         d->burst_prev_line  = d->line_ctr;
@@ -1294,55 +1493,24 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         const float amp2 = ar * ar + ai * ai;
         const float rel2 = amp2 * inv_video_span * inv_video_span;
         d->last_burst_amp = rel2;
+        const float nom = BURST_NOM[si];
+        const int plausible = rel2 > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel2 < 4.0f * nom * nom;
+        const float amp = root(amp2);
+        burst_loop(d, is_pal, plausible, have_prev, ar, ai, amp, mr, mi, &v_sign);
 
         /* Color killer. What the FM link leaves of the burst is often well under half of nominal (an FPV
          * camera's, over a receiver 10 MHz wide: 0.4x), which an amplitude floor of 0.55x switched off on
-         * nearly every line. Noise has no steady phase: the burst of consecutive lines (PAL: of every second
-         * one) has to agree, as it does in the free-running LO frame, for a few lines in a row before the
-         * line is colour. */
-        const float nom = BURST_NOM[si];
-        const int plausible = rel2 > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel2 < 4.0f * nom * nom;
-        if (is_pal ? have_prev2 : have_prev) {
-            const int v = d->burst_vote;
-            d->burst_vote = (plausible && coh >= BURST_COHERENT) ? (v < BURST_VOTE_MAX ? v + 1 : v)
-                                                                  : (v > 2 ? v - 2 : 0);
-        }
-        const int accept = plausible && d->burst_vote >= BURST_VOTES;
-        if (accept) {
-            if (is_pal) {
-                const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
-                if (have_prev) {
-                    /* BT.470: the burst's V component has the sign of the V switch,
-                     * A = -|A| e^{-j s pi/4} e^{j phi0}, so Im(A * conj(-M)) has the sign s. */
-                    const float t = ai * (-mr) - ar * (-mi);
-                    const float s_meas = (t >= 0.0f) ? 1.0f : -1.0f;
-                    d->pal_parity += (int)(s_meas * par);
-                    if (d->pal_parity > 8)  d->pal_parity = 8;
-                    if (d->pal_parity < -8) d->pal_parity = -8;
-                }
-                v_sign = (d->pal_parity >= 0) ? par : -par;
-                if (!have_prev) {
-                    /* Single burst: rotate it by +s*45 deg onto the -U axis */
-                    const float rr = INV_SQRT2_F * (ar - v_sign * ai);
-                    const float ri = INV_SQRT2_F * (ai + v_sign * ar);
-                    mr = rr;
-                    mi = ri;
-                }
-            }
-
-            /* e^{j phi0} = -M/|M|, back to the line frame: E = e^{j phi0} * conj(Q) */
-            const float m2 = mr * mr + mi * mi;
-#if CVBS_NEON
-            const float32x2_t magnitudes = vsqrt_f32((float32x2_t){amp2, m2});
-            const float amp = vget_lane_f32(magnitudes, 0), mn = vget_lane_f32(magnitudes, 1);
-#else
-            const float amp = amp2 > 0 ? __builtin_sqrtf(amp2) : 0;
-            const float mn = m2 > 0 ? __builtin_sqrtf(m2) : 0;
-#endif
+         * nearly every line. Noise has no steady phase: the bursts have to come where the loop expects them, on
+         * average over some lines. One bad burst does not make its line grey: the loop knows the phase. */
+        d->color_on = d->pll_n > 0 && d->burst_q > (d->color_on ? BURST_Q_OFF : BURST_Q_ON);
+        if (d->color_on) {
             if (d->burst_amp_ema <= 0.0f) d->burst_amp_ema = amp;
-            else                          d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
-            const float inv_m = -1.0f / (mn + 1e-12f);
-            const float pr = mr * inv_m, pi_ = mi * inv_m;
+            else if (plausible)           d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
+
+            /* e^{j phi0} = -P, where the loop expects it in the middle of the picture, 0.46 lines after the burst;
+             * back to the line frame: E = e^{j phi0} * conj(Q) */
+            const float turn = 0.46f * d->pll_f;
+            const float pr = -(d->pll_c - turn * d->pll_s), pi_ = -(d->pll_s + turn * d->pll_c);
             e_c = pr * d->lo_rot_c + pi_ * d->lo_rot_s;
             e_s = pi_ * d->lo_rot_c - pr * d->lo_rot_s;
 
@@ -1456,6 +1624,9 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     d->pal_prev_valid = 1;
 
     pixels_line(yb, &pc, dr, dg, db, row);
+#ifdef CVBS_OUT_YUV
+    clean_chroma_line(row.y, y > 0 ? d->out_y[y - 1] : NULL, row.cb, row.cr);
+#endif
 }
 
 /* ====================================================================================
@@ -2343,6 +2514,7 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
     d->lo_rot_c = 1.0f;
     d->lo_rot_s = 0.0f;
     d->burst_prev_valid = 0;
+    d->pll_n = 0;
     d->pal_prev_valid = 0;
     update_fly(d);
     return fields;
