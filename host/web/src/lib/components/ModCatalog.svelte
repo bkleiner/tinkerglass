@@ -89,7 +89,7 @@
       mods,
       installed,
       app.allowUntrusted,
-      device.platform,
+      app.platform.id,
       firmwareVersion,
       browseAllWhenDisconnected,
       sdk,
@@ -144,7 +144,7 @@
         !!mod.manifest &&
         compatibleManifest(
           mod.manifest,
-          device.platform,
+          app.platform.id,
           firmwareVersion,
           browseAllWhenDisconnected,
           sdk,

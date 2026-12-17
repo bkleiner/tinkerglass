@@ -1,4 +1,4 @@
-import { authorNames, modMaturity, supportsFirmware, type Manifest, type ModMaturity } from "#core/mod/manifest.ts";
+import { authorNames, modMaturity, supportsFirmware, supportsPlatform, type Manifest, type ModMaturity } from "#core/mod/manifest.ts";
 import { device } from "#core/contract.ts";
 import { compareModCounts, type KnownMod } from "#core/mod/proxy.ts";
 import type { ModSource } from "#core/mod/source.ts";
@@ -77,7 +77,7 @@ export function catalogChoices<T extends KnownMod & { trusted: boolean }>(
 
 export function compatibleManifest(manifest: Manifest, platform: string, firmware: string, allowUnknown = false, sdk = device.sdk): boolean {
   if (!firmware) return allowUnknown;
-  if (manifest.schema === 2) return !manifest.firmware || manifest.firmware.includes(firmware);
+  if (manifest.schema === 2) return supportsPlatform(manifest, platform) && (!manifest.firmware || manifest.firmware.includes(firmware));
   if (!satisfies(sdk, manifest.sdk)) return false;
   const normalized = firmware.split(".").map((part) => String(Number(part))).join(".");
   if (!valid(normalized)) throw new Error("The connected goggles have an invalid firmware version.");

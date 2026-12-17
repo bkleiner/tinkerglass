@@ -118,6 +118,9 @@ test("catalog groups cached releases by source and selects compatible non-yanked
   assert.equal(compatibleManifest(sdk2.manifest, "zv902", "1.0.1600", false, "1.0.0"), false);
   assert.equal(compatibleManifest(validateManifest({ schema: 2, id: "legacy", name: "Legacy", version: "1",
     summary: "test", build: { preload: { src: ["main.c"] } } }), "zv902", "invalid"), true);
+  assert.equal(compatibleManifest(versions[0].manifest, "za530", "1.0.1600"), false, "another platform's mod");
+  assert.equal(compatibleManifest(validateManifest({ schema: 2, id: "legacy", name: "Legacy", version: "1", platforms: ["zv902"],
+    summary: "test", build: { preload: { src: ["main.c"] } } }), "za530", "01.00.0400"), false, "a schema 2 platforms list");
   assert.throws(() => compatibleReleases(versions, "zv902", "invalid"), /invalid firmware version/);
 });
 

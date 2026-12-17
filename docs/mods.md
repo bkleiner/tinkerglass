@@ -434,14 +434,16 @@ device-native mod code runs with device privileges.
   and `discord`. Social fields are HTTP(S) URLs. Schema-3 readers also accept legacy author
   strings.
 - Schema 3 requires a nonempty `platforms` object and rejects the old `firmware` field.
-  Each key is a DJI internal platform ID (`zv902` for Goggles 3); its value is a SemVer range
+  Each key is a DJI internal platform ID (`zv902` for Goggles 3, `za530` for the O4 Air Unit); its value is a SemVer range
   of the official firmware versions supported there, like `requires` and `conflicts`
   (`"1.0.1600"`, `">=1.0.1600 <2.0.0"`). Firmware versions are compared without leading
   zeros (`01.00.1600` is `1.0.1600`). Installation is blocked unless the platform is listed
   and its range matches; an unknown firmware version also blocks installation. Offline
   previews warn that compatibility is unchecked.
-  For now, platform matching uses this build's target in `contract/device.json`, not device detection.
-  Schema 2 retains its optional `firmware` array and warning-only behavior.
+  The platform is the connected device's (`contract/device.json` `platforms`: from its USB
+  product name, DUML beacon or handshake, or `ro.product.device`).
+  Schema 2 retains its optional `firmware` array and warning-only behavior, and takes an optional
+  `platforms` array of IDs: a mod that lists one is installed on those platforms only.
 - `maturity` is `stable` (default), `alpha`, `beta` or `eol`. Beta mods are included and shown
   by default, with a warning label; the experimental opt-in controls alpha mods only. End-of-life
   mods are not selected by default and trigger a warning.
@@ -504,6 +506,11 @@ device-native mod code runs with device privileges.
   follows `state`, not the press);
   `action` is a button that starts the program; `hidden` is not listed (for launch requests from
   `tg` or the app).
+- `"service": { "run": "<bin>" }` names one of `build.bins` that tgd starts with the session and
+  restarts when it dies (with backoff), with the environment of a menu entry below (no
+  `TG_LAUNCHED_BY`); when the session stops it gets SIGTERM, and SIGKILL after `limits.hub_stop_ms`. A headless platform (the O4 Air
+  Unit, no `dji_glasses`) runs only such services and the core link; its session is healthy while
+  every one of them runs.
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
   without `LD_PRELOAD`, with `TG_MOD_ID`, `TG_RUN_DIR`, `TG_DATA_DIR`, `TG_CONFIG_FILE` and
   `TG_RUN_ROOT` set, and `TG_LAUNCHED_BY`: `menu` for a press on the goggles (a tap in the More

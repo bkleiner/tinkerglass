@@ -44,7 +44,8 @@ watchTiming.pollMs = 100;
 const fw = firmwareInfo("01.00.1600");
 const quiet = () => {};
 
-async function bundle(version: string) {
+/** air: the O4 Air Unit's composition (Display only on the goggles, a Link that keeps running). */
+async function bundle(version: string, air = false) {
   const files = new Map<string, Uint8Array>();
   const entry = async (path: string, data: Uint8Array, label: FileEntry["label"], mode: FileEntry["mode"] = "0644") => {
     files.set(path, data);
@@ -62,9 +63,15 @@ async function bundle(version: string) {
     },
     mods: [
       {
-        manifest: validateManifest({ schema: 2, id: "core.display", name: "Display", version, summary: "s", build: { preload: { src: ["d.c"] } } }),
+        manifest: validateManifest({ schema: 2, id: "core.display", name: "Display", version, summary: "s",
+          ...(air ? { platforms: ["zv902"] } : {}), build: { preload: { src: ["d.c"] } } }),
         files: [await entry("core/display.so", txt("display " + version), "lib")],
       },
+      ...(air ? [{
+        manifest: validateManifest({ schema: 2, id: "core.link", name: "Link", version, summary: "s",
+          platforms: ["zv902", "za530"], build: { bins: { tinkerglass_link: { src: ["l.c"] } } } }),
+        files: [await entry(device.files.link, txt("#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done\n"), "exec", "0755")],
+      }] : []),
       {
         manifest: validateManifest({
           schema: 2, id: "background", name: "Background", version, summary: "s", default: true,
@@ -335,6 +342,44 @@ test("SELinux: switched once, when the connection opens; no operation probes or 
   assert.deepEqual(dev.runconModes, ["Permissive", "Permissive"], "runcon only while permissive (install, start)");
   assert.equal(dev.commands.filter((c) => /busybox devmem/.test(c)).length, 1, "one switch, never back");
   assert.ok(!dev.commands.slice(n).some((c) => /getenforce|devmem/.test(c)), "operations assume permissive");
+});
+
+test("za530: privileged work runs in the session domain; no permissive switch", async () => {
+  const dev = stock();
+  dev.product = "e3t_za530";
+  dev.buildVersion = "10.00.17.07";
+  await connected(dev);
+  assert.equal(dev.firmware?.platform, "za530");
+  assert.equal(dev.firmware?.version, "01.00.0400");
+  assert.equal(dev.permissive, true, "the session domain is reachable");
+  const fwz = firmwareInfo("01.00.0400", "za530");
+  const res = await install(dev, await bundle("0.1.0", true), { mods: [], bootStart: false },
+    { firmware: fwz, target: "vendor", log: quiet });
+  assert.equal(res.ok, true, res.error);
+  const before = sessionView(await status(dev));
+  assert.equal(before.headless, true);
+  const reload = await reloadSession(dev, { log: quiet });
+  assert.equal(reload.ok, true, "a headless reload restarts the services");
+  assert.notEqual(sessionView(reload.status).started, before.started);
+  const runs = dev.commands.filter((c) => c.includes("bin/tgd "));
+  const unprefixed = runs.filter((c) => !c.includes("for __i in 1 2 3; do ") || !c.includes("runcon u:r:dji_services:s0"));
+  assert.ok(runs.length > 0 && unprefixed.length === 0,
+    `every tgd run enters the session domain; unprefixed: ${unprefixed.map((c) => c.slice(0, 120)).join(" | ")}`);
+  assert.equal(dev.selinux, "Permissive", "the flip opened the window (the real kernel keeps enforcing its own view)");
+});
+
+test("za530: without the domain window nothing privileged runs", async () => {
+  const dev = stock();
+  dev.product = "e3t_za530";
+  dev.buildVersion = "10.00.17.07";
+  dev.switchable = false;
+  await connected(dev);
+  assert.equal(dev.permissive, false);
+  await assert.rejects(
+    install(dev, await bundle("0.1.0", true), { mods: [], bootStart: false },
+      { firmware: firmwareInfo("01.00.0400", "za530"), target: "vendor", log: quiet }),
+    /cannot enter the session domain/,
+  );
 });
 
 test("update with the old session stopped: previous version removed after health; config kept", async () => {

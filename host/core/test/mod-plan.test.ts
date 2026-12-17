@@ -93,6 +93,17 @@ test("marketplace plans from local development bundles exclude local mod files",
   assert.throws(() => localPlatformBundle(missing), /bundle lacks/);
 });
 
+test("marketplace plans for the connected platform: an air unit gets a headless index", async () => {
+  const platform = await platformFixture();
+  const air = await fixture("air", "owner", "1.0.0", { platforms: { za530: "1.0.400" } });
+  const target = { version: "01.00.0400", platform: "za530" as const };
+  const plan = await planMarketplace(platform, null, [air.source], [], target, async () => air, async () => air);
+  assert.match(plan.plan.index, /^session headless$/m);
+  const goggles = await fixture("goggles");
+  await assert.rejects(planMarketplace(platform, null, [goggles.source], [], target, async () => goggles, async () => goggles),
+    /not compatible with za530/);
+});
+
 test("marketplace plans combine checkout replacements, removals and remote additions", async () => {
   const platform = await platformFixture();
   const installed = await fixture("alpha");
