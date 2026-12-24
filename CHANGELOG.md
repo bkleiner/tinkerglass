@@ -133,6 +133,9 @@ Newest first.
   about what it installs.
 - `tg dev snap` saves the display's own output in the 1080p mode, so it shows exactly what the panel
   shows; in the 720p camera mode it still blends the layers itself, and says so.
+- `tg dev selinux` switches a DJI SDR Transmission 2 to permissive SELinux from its root ADB shell,
+  until a reboot (`status`, `permissive`, `enforcing`, `self-test`); the chain and what it writes:
+  [safety.md](docs/safety.md).
 
 ### Goggles N3
 

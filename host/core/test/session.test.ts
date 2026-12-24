@@ -7,7 +7,7 @@ import { SessionMode } from "../src/gen/tinkerglass-control.ts";
 import { bootTurnedOff, bootUnconfirmed, enterUsbMode, uninstall, usbSwitchWanted } from "../src/install.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
 import type { TgdStatus } from "../src/tgd.ts";
-import { isRunning, sessionPhase, sessionView, settleLeft, waitHealthy } from "../src/session.ts";
+import { isRunning, sessionPhase, sessionView, settleLeft, waitHealthy, watchTiming } from "../src/session.ts";
 import { UsbHeld } from "../src/usb.ts";
 
 /** "a=1 b=2" → { a: 1, b: 2 } */
@@ -218,4 +218,46 @@ test("a lost link without a way to reconnect ends the health wait at once", asyn
   const t0 = Date.now();
   assert.equal(await waitHealthy(g, { log: () => {}, timeoutMs: 10_000 }), null);
   assert.ok(Date.now() - t0 < 1000);
+});
+
+test("headless session: phases, isRunning with frames=-1, and waitHealthy ignoring pre-switch startedMs", async () => {
+  const info0 = "mode=start tgd=42 ui=0 started=1000 healthy=0";
+  assert.equal(sessionPhase(st({ info: info0 })), "starting");
+  assert.equal(isRunning(st({ info: info0 })), false);
+  assert.equal(isRunning(st({ info: info0, health: "pid=42 loaded=0 expected=0 frames=-1 t=1" })), true);
+  assert.equal(sessionPhase(st({ info: info0, health: "pid=42 loaded=0 expected=0 frames=-1 t=1" })), "running");
+  assert.equal(sessionPhase(st({ info: "mode=start tgd=42 ui=0 started=1000 healthy=1" })), "healthy");
+
+  const makeLinkStatus = (startedMs: number, healthy: boolean) => ({
+    nowMs: startedMs + 500,
+    tgdStatus: {
+      tgd: "0.5.0", installed: true, version: "0.5.0", dir: "v0.5.0-abc", mods: [], otherVersions: [],
+      bootStartInstalled: false, armed: false, attempts: 0, attemptsMax: 2,
+      usb: { enabled: false, active: false, restart: false }, build: { current: "b1", installed: "b1" },
+      lastBoot: "", lastCrash: "", stockUi: "running", vendorRo: true, tree: "",
+      session: {
+        running: true,
+        info: { mode: SessionMode.START, tgdPid: 42, uiPid: 0, startedMs, healthy, dir: "v0.5.0-abc", tgdVersion: "0.5.0" },
+        health: { pid: 42, loaded: 0, expected: 0, frames: -1, seconds: healthy ? 35 : 1 },
+      },
+    },
+  });
+  const seq = [makeLinkStatus(1000, true), makeLinkStatus(2000, false), makeLinkStatus(2000, true)];
+  let i = 0;
+  const g = {
+    log: async () => "",
+    link: { lost: false, status: async () => seq[Math.min(i++, seq.length - 1)] },
+  } as unknown as LinkGoggles;
+  const logs: string[] = [];
+  const prevPoll = watchTiming.pollMs;
+  watchTiming.pollMs = 10;
+  try {
+    const res = await waitHealthy(g, { log: (l) => logs.push(l), timeoutMs: 5000, notStarted: 1000, dir: "v0.5.0-abc" });
+    assert.equal(res?.session.info?.startedMs, 2000);
+    assert.equal(res?.session.info?.healthy, true);
+    assert.equal(i, 3, "waited past pre-switch healthy=1 with startedMs=1000");
+    assert.match(logs.join("\n"), /the headless session is running; the full check follows at/);
+  } finally {
+    watchTiming.pollMs = prevPoll;
+  }
 });

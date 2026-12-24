@@ -28,7 +28,10 @@ export interface SessionView {
 export function sessionView(s: TgdStatus | null): SessionView {
   const info = s?.session.info, h = s?.session.health;
   const ui = info && info.uiPid > 0 ? info.uiPid : null;
-  const report = ui !== null && h && h.pid === ui ? { loaded: h.loaded, expected: h.expected, frames: h.frames, t: h.seconds } : null;
+  const headless = !!info && info.uiPid === 0;
+  const report = h && (ui !== null ? h.pid === ui : headless && h.pid === info!.tgdPid)
+    ? { loaded: h.loaded, expected: h.expected, frames: h.frames, t: h.seconds }
+    : null;
   return { running: !!s?.session.running, ui, started: info?.startedMs ?? null, healthy: isHealthy(s), report };
 }
 
@@ -38,6 +41,7 @@ export function sessionView(s: TgdStatus | null): SessionView {
 export function isRunning(s: TgdStatus | null): boolean {
   const v = sessionView(s);
   if (v.healthy) return true;
+  if (v.running && !!v.report && v.report.frames === -1) return true;
   return v.running && !!v.report && v.report.expected >= 0 && v.report.loaded === v.report.expected && v.report.frames > 0;
 }
 
@@ -83,6 +87,7 @@ export function sessionPhase(s: TgdStatus | null): SessionPhase {
   if (!v.running) return "ended";
   if (v.healthy) return "healthy";
   if (isRunning(s)) return "running";
+  if (s?.session.info?.uiPid === 0) return "starting";
   return v.ui ? "starting" : "stopping";
 }
 
@@ -104,6 +109,8 @@ export interface WatchOpts {
   running?: (s: TgdStatus) => void;
   /** a UI pid to ignore (the one before a reload) */
   notUi?: number | null;
+  /** a session start time to ignore (headless reload) */
+  notStarted?: number | null;
   dir?: string;
   /** a new link after this one went (the mods restarted under a USB link, a dropped ADB
    *  connection); without it a lost link ends the wait */
@@ -135,19 +142,22 @@ export async function waitHealthy(g: LinkGoggles, o: WatchOpts): Promise<TgdStat
       let s: TgdStatus | null = r.status;
       const v = sessionView(s);
       // a reload: the old UI's report still stands until tgd swapped it
-      if (s && ((o.notUi && v.ui === o.notUi) || (o.dir && s.session.info?.dir !== o.dir)))
+      if (s && ((o.notUi && v.ui === o.notUi) || (o.notStarted && v.started === o.notStarted) || (o.dir && s.session.info?.dir !== o.dir)))
         s = { ...s, session: { ...s.session, info: null, health: null } };
       last = s;
       const phase = sessionPhase(s);
       o.progress?.({
         phase, status: s,
-        uiAgeMs: v.ui && v.ui !== o.notUi && v.started && r.now ? Math.max(0, r.now - v.started) : null,
+        uiAgeMs: v.ui && v.ui !== o.notUi && v.started !== o.notStarted && v.started && r.now ? Math.max(0, r.now - v.started) : null,
         settleLeftMs: phase === "stopping" && r.now ? settleLeft(r.log, r.now) : null,
       });
       if (!toldRunning && isRunning(s) && s) {
         toldRunning = true;
         const rep = sessionView(s).report;
-        if (!isHealthy(s)) o.log(`the mods are running (${rep?.loaded}/${rep?.expected} modules loaded, the UI draws); the full check follows at ${device.limits.health_check_s} s`);
+        if (!isHealthy(s))
+          o.log(rep?.frames === -1
+            ? `the headless session is running; the full check follows at ${device.limits.health_check_s} s`
+            : `the mods are running (${rep?.loaded}/${rep?.expected} modules loaded, the UI draws); the full check follows at ${device.limits.health_check_s} s`);
         o.running?.(s);
       }
       if (isHealthy(s)) return s;
