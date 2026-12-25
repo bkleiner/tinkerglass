@@ -218,6 +218,7 @@ class App {
   /** Reachable, but in DJI's own USB mode: the control interfaces (PC apps, the PC Display panel)
    *  need the tinkerglass mode, which only a power-on start enters by itself. */
   get usbStock(): boolean {
+    if (!this.backend.usbMode) return false;
     const u = this.status?.usb;
     return !!u && u.enabled && !u.active && !u.restart && !this.link && !!this.status?.installed;
   }
@@ -225,6 +226,7 @@ class App {
    *  waits for the next restart. Shown with the control link up too: the previous layout's mode
    *  can carry it. */
   get usbRestart(): boolean {
+    if (!this.backend.usbMode) return false;
     const u = this.status?.usb;
     return !!u?.restart && u.enabled && !u.active && !!this.status?.installed;
   }
@@ -317,7 +319,7 @@ class App {
     this.op = { kind, title };
     // a restart of a running session reloads its UI (no stock UI, nothing to settle); a stopped
     // one starts, and tgd logs a settle wait if the stock UI is young (the view picks it up)
-    this.progress = timeline(["start", "health"], Date.now(), { step: "start" });
+    this.progress = timeline(["start", "health"], Date.now(), { step: "start", headless: !!this.fw?.headless });
     try {
       const r = await fn();
       this.status = r.status;
@@ -1191,7 +1193,7 @@ class App {
         title: opts.downgrade ? `Downgrading to ${bundle.meta.version}` : update ? `Updating to ${bundle.meta.version}` : "Installing tinkerglass",
       };
       this.progress = timeline(["check", "prepare", "upload", "commit", "start", "health"], Date.now(), {
-        totalHint: this.uploadBytes(bundle, mods), priorRate: storedNumber("tg.rate"),
+        totalHint: this.uploadBytes(bundle, mods), priorRate: storedNumber("tg.rate"), headless: !!this.fw?.headless,
       });
       this.finalCheck = false;
       this.bootOffRequested = false;

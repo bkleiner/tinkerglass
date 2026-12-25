@@ -1,4 +1,4 @@
-// `tg dev selinux`: the switch to permissive SELinux from the root shell on the SDR Transmission 2
+// `tg dev permissive` on the SDR Transmission 2: the switch to permissive SELinux from the root shell
 // (host/core/src/selinux.ts), against a fake unit: su may not read the mode or core_pattern while
 // enforcing, the restarted daemon's scan sources the FIFO's named payload from the stage dir, and
 // a crash makes the kernel run the armed line. Both the chain (helmet-mod's
