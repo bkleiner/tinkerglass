@@ -10,13 +10,13 @@ import { device } from "../../../../host/core/src/contract.ts";
 
 /** tgd for the Goggles 3, or as it is built for `platform` (`flat`: for its firmware on the flat
  *  layout): its contract header lies next to `out`. */
-export function buildHostTgd(repo: string, out: string, platform?: string, flat = false): void {
+export function buildHostTgd(repo: string, out: string, platform?: string, flat = false, defines: string[] = []): void {
   gen(repo, false);   // the contract header, as tg dev build writes it
   const header = platform ? [`${out}.contract.h`] : [];
   for (const h of header) writeFileSync(h, genHeader(platform, flat));
   const control = join(repo, "device/core/link/gen"), pb = join(repo, "device/lib/nanopb");
   execFileSync("cc", [
-    "-DTG_HOST", '-DTG_BUILD_VERSION="test"', "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
+    "-DTG_HOST", '-DTG_BUILD_VERSION="test"', ...defines.map((d) => `-D${d}`), "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
     "-Wno-format-truncation", "-std=gnu11", ...header.flatMap((h) => ["-include", h]), "-I", join(repo, "device/sdk"), "-I", join(repo, "device/runtime/common"),
     "-I", control, "-I", pb,
     "-o", out, ...tgdSources(repo, flat),

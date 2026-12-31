@@ -77,6 +77,8 @@ interface PlatformFirmware {
   short?: string;
   latest: string | null;
   headless?: boolean;
+  ui_kind?: string;
+  screen?: { w: number; h: number };
   usb_mode?: boolean;
   adb_manual?: string;
   /** file names in /vendor root that the platform's stock firmware ships (names only) */
@@ -158,8 +160,14 @@ export interface FirmwareInfo {
   scanCmdIds: number[];
   /** instruction for enabling ADB manually when no DUML/blackbox unlock exists (dt501) */
   adbManual: string | null;
-  /** no dji_glasses UI: tgd supervises core.link and mod services (dt501) */
+  /** no dji_glasses UI: tgd supervises core.link and mod services (headless) */
   headless: boolean;
+  /** UI toolkit/platform kind */
+  uiKind: "goggles" | "ew_wayland" | "headless";
+  /** panel pixel dimensions */
+  screen: { w: number; h: number };
+  /** init service name for the stock UI process */
+  uiService: string;
   /** whether this platform supports the tinkerglass USB gadget mode */
   usbMode: boolean;
   /** dji_blackbox ADB command config when the platform has one (zv300), else null */
@@ -209,6 +217,9 @@ export function firmwareInfo(version: string | null, platform: string = targetPl
     scanCmdIds: p?.scan_cmd_ids ?? [],
     adbManual: p?.adb_manual ?? null,
     headless: p?.headless === true,
+    uiKind: p?.headless ? "headless" : p?.ui_kind === "ew_wayland" ? "ew_wayland" : "goggles",
+    screen: { ...device.screen, ...p?.screen },
+    uiService: p?.init?.ui_service ?? device.init.ui_service,
     usbMode: !flat && p?.usb_mode !== false,
     blackbox: p?.blackbox ?? null,
     sysPerf: p?.sys_perf ?? null,

@@ -25,10 +25,10 @@ const sessionText = (r: Parameters<typeof tgd>[0]) => String((tgd(r, "status").s
 const healthy = (r: Parameters<typeof tgd>[0]) => / ui 0, healthy, /.test(sessionText(r));
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-describe("headless session (dt501)", () => {
-  test("the build is dt501's headless build", () => {
+describe("headless session (TG_HEADLESS)", () => {
+  test("the build targets dt501 with TG_HEADLESS=1", () => {
     assert.equal(PLATFORM, "dt501");
-    assert.equal(firmwareInfo(null, PLATFORM).headless, true);
+    assert.equal(firmwareInfo(null, PLATFORM).uiKind, "ew_wayland");
   });
 
   test("starts, becomes healthy, settles and stops without touching the stock UI", async () => {

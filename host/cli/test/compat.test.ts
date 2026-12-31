@@ -66,7 +66,7 @@ test("tg dev check --strict fails on warnings, --list-rules and bad options beha
   assert.match(JSON.parse(both.out).error, /cannot be used with/);
 });
 
-test("tg dev check --target=dt501 checks headless service mods and flags template", () => {
+test("tg dev check --target=dt501 checks service mods and flags core.hub in template", () => {
   const tpl = runCli(["dev", "check", "--json", "--target=dt501", "template"]);
   assert.equal(tpl.code, 1, tpl.err);
   const r = JSON.parse(tpl.out);
@@ -75,10 +75,19 @@ test("tg dev check --target=dt501 checks headless service mods and flags templat
   assert.equal(r.platform, "dt501");
   const rules = (r.reports[0].issues as { rule: string }[]).map((i) => i.rule);
   assert.ok(rules.includes("manifest.platform-missing"));
-  assert.ok(rules.includes("dt501.headless-ui"));
 
+  const hubDir = mkdtempSync(join(tmpdir(), "tg-cli-compat-dt501-hub-"));
   const dir = mkdtempSync(join(tmpdir(), "tg-cli-compat-dt501-"));
   try {
+    writeFileSync(join(hubDir, "mod.json"), JSON.stringify({
+      schema: 3, sdk: "^1.0.0", id: "demo_hub", name: "Demo Hub", version: "1.0.0", summary: "test",
+      platforms: { dt501: "1.3.603" }, requires: { "core.hub": "^1.0.0" }, build: { bins: { svc: { src: ["svc.c"] } } }, service: { run: "svc" },
+    }));
+    writeFileSync(join(hubDir, "svc.c"), "int main(void) { return 0; }\n");
+    const badHub = runCli(["dev", "check", "--json", "--target=dt501", `--dir=${hubDir}`]);
+    assert.equal(badHub.code, 1, badHub.err);
+    assert.ok((JSON.parse(badHub.out).reports[0].issues as { rule: string }[]).some((i) => i.rule === "dt501.headless-ui"));
+
     writeFileSync(join(dir, "mod.json"), JSON.stringify({
       schema: 3, sdk: "^1.0.0", id: "demo_svc", name: "Demo Service", version: "1.0.0", summary: "test",
       platforms: { dt501: "1.3.603" }, build: { bins: { svc: { src: ["svc.c"] } } }, service: { run: "svc" },
@@ -88,6 +97,7 @@ test("tg dev check --target=dt501 checks headless service mods and flags templat
     assert.equal(ok.code, 0, ok.err);
     assert.equal(JSON.parse(ok.out).ok, true);
   } finally {
+    rmSync(hubDir, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
 });

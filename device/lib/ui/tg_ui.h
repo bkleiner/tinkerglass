@@ -23,10 +23,16 @@
 
 #include <stdint.h>
 #include "icons.h"
+#include "tg_contract.h"
 #include "tg_palette.h"
 
+#ifdef TG_UI_EW_WAYLAND
+#define TG_UI_W TG_SCREEN_W
+#define TG_UI_H TG_SCREEN_H
+#else
 #define TG_UI_W 1920
 #define TG_UI_H 1080
+#endif
 
 enum tg_ui_key {
     TG_UI_NONE = 0,

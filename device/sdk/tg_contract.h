@@ -53,6 +53,7 @@
 #define TG_PATH_RADIO_CALIBRATION "/cali/sdr/nvram"
 #define TG_PATH_USB_SYSFS "/sys/bus/usb/devices"
 #define TG_PATH_USB_NODES "/dev/bus/usb"
+#define TG_UI_BASENAME "dji_glasses"
 #define TG_PATH_HUB_PROGRAM "/vendor/tinkerglass/current/core/bin/tinkerglass_hub"
 
 #define TG_FILE_INDEX "index"

@@ -263,6 +263,7 @@ const HARDCODED_PATH = new RegExp([
 const SELINUX_TOKEN = new RegExp(`(?<!\\w)${escapeRe(device.paths.dev_mem)}(?!\\w)|\\bsetenforce\\b|\\/sys\\/fs\\/selinux|\\bselinux_state\\b|\\bruncon\\b|\\bsetcon\\s*\\(|\\bdevmem\\b`);
 const DEV_MEM_TOKEN = new RegExp(`(?<!\\w)${escapeRe(device.paths.dev_mem)}(?!\\w)|\\bselinux_state\\b|\\bdevmem\\b`);
 const HEADLESS_UNAVAILABLE_CORES = new Set(["core.display", "core.menu", "core.settings", "core.hub"]);
+const DT501_UNAVAILABLE_CORES = new Set(["core.hub"]);
 const BOOT_TRIGGER = new RegExp(`\\b${escapeRe(device.init.payload_marker)}\\b|${escapeRe(device.files.cache_block)}`);
 const MUTATE_CALL = /\b(?:mkdir|mkdirat|symlink|symlinkat|link|linkat|unlink|unlinkat|rename|renameat|renameat2|chmod|fchmodat|chown|fchownat|lchown|mount|umount|umount2|chcon|lsetxattr|setxattr|removexattr)\s*\(/;
 const OPEN_CALL = /\b(?:open|openat|fopen|freopen|creat)\s*\(/;
@@ -503,25 +504,28 @@ const RULES: CompatRule[] = [
   },
   {
     id: "dt501.headless-ui",
-    title: "Goggles UI or preload feature on headless dt501",
-    description: "dt501 runs headless without dji_glasses, core.display, core.menu, core.settings or core.hub; only build.bins daemons supervised via service.run and core.link are available.",
+    title: "Unsupported goggles feature on dt501",
+    description: "dt501 runs dt501_rx_gui with core.display, core.menu, core.settings and core.link, but has no head-tracking core.hub.",
     severity: "error",
     targets: ["dt501"],
     check(ctx) {
       const m = ctx.manifest;
       const out: CompatIssue[] = [];
-      const hint = "use build.bins with service.run and depend on core.link only";
-      if (m.build?.preload)
-        out.push(issue("dt501.headless-ui", "error", "build.preload is unavailable on headless dt501 (no dji_glasses UI process)", { file: "mod.json", hint }));
-      if (m.menu?.length)
-        out.push(issue("dt501.headless-ui", "error", "menu entries are unavailable on headless dt501 (no goggles menu)", { file: "mod.json", hint }));
-      if (m.home !== undefined)
-        out.push(issue("dt501.headless-ui", "error", "home declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
-      if (m.page !== undefined)
-        out.push(issue("dt501.headless-ui", "error", "page declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
+      const hint = "use build.bins with service.run or ew_wayland UI without core.hub";
+      if (ctx.profile.headless) {
+        if (m.build?.preload)
+          out.push(issue("dt501.headless-ui", "error", "build.preload is unavailable on headless dt501 (no UI process)", { file: "mod.json", hint }));
+        if (m.menu?.length)
+          out.push(issue("dt501.headless-ui", "error", "menu entries are unavailable on headless dt501 (no goggles menu)", { file: "mod.json", hint }));
+        if (m.home !== undefined)
+          out.push(issue("dt501.headless-ui", "error", "home declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
+        if (m.page !== undefined)
+          out.push(issue("dt501.headless-ui", "error", "page declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
+      }
+      const blocked = ctx.profile.headless ? HEADLESS_UNAVAILABLE_CORES : DT501_UNAVAILABLE_CORES;
       for (const req of requiredIds(m))
-        if (HEADLESS_UNAVAILABLE_CORES.has(req))
-          out.push(issue("dt501.headless-ui", "error", `requires "${req}", which is unavailable on headless dt501`, { file: "mod.json", hint }));
+        if (blocked.has(req))
+          out.push(issue("dt501.headless-ui", "error", `requires "${req}", which is unavailable on dt501`, { file: "mod.json", hint }));
       return out;
     },
   },

@@ -48,19 +48,18 @@ test("status: not installed, and many mods fill columns within the width", () =>
   assert.ok(lines.every((l) => l.length <= 80), "fits the width");
 });
 
-test("status: headless dt501 session shows headless mode without -1 frames", () => {
+test("status: dt501 session shows frames and hides USB mode", () => {
   const sdrFw = firmwareInfo("01.03.0603", "dt501");
   const text = statusText(status({
     mods: [],
-    stock_ui: "running",
+    stock_ui: "stopped",
     battery: null,
     usb: { enabled: false, active: false, restart: false },
-    session: { running: true, info: { healthy: true } as never, health: { pid: 42, loaded: 0, expected: 0, frames: -1, seconds: 35 } },
+    session: { running: true, info: { healthy: true } as never, health: { pid: 42, loaded: 2, expected: 2, frames: 5, seconds: 35 } },
   }), sdrFw);
-  assert.match(text, /^ {2}mode {8}headless \(35 s\)$/m);
-  assert.doesNotMatch(text, /-1 frames/);
+  assert.match(text, /5 frames/);
   assert.doesNotMatch(text, /USB mode/);
-  assert.doesNotMatch(text, /stock UI/);
+  assert.match(text, /stock UI/);
 });
 
 test("status: UI-backed session with frames=-1 keeps module diagnostics", () => {

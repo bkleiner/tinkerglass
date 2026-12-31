@@ -15,6 +15,7 @@ export interface MenuEntry {
   kind?: "app" | "toggle" | "action" | "hidden";
   state?: string;
   page_label?: string;   // the label of its row on the mod's page in the console (default: label)
+  platforms?: string[];
 }
 
 export interface ConfigField {
@@ -48,6 +49,7 @@ export interface BuildUnit {
   cflags?: string[];
   include?: string[];     // -I directories relative to the mod directory
   use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
+  platforms?: string[];
 }
 
 /** Code for another processor of the goggles (the radio's Cortex-M7): one C file, linked at fixed
@@ -58,6 +60,7 @@ export interface ImageUnit {
   max: number;            // bytes
   cflags?: string[];      // extra compiler flags for this image
   ldflags?: string[];     // extra linker flags for this image
+  platforms?: string[];
 }
 
 export interface BuildProto {
@@ -134,7 +137,7 @@ interface ManifestFields {
   assets?: string[];      // globs relative to the mod directory
   images?: string[];      // screenshot paths relative to the mod directory, shown in order
   menu?: MenuEntry[];
-  service?: { run: string };
+  service?: { run: string; platforms?: string[] };
   config?: Record<string, ConfigField>;
   data?: Record<string, DataSlot>;
   home?: HomeDecl;
@@ -181,12 +184,86 @@ function requiresFor(m: Manifest, platform: string | undefined, fail: (msg: stri
   return x;
 }
 
+/** A source mod.json's `platforms` lists on build units, images, menu entries and service, resolved
+ *  for one platform. Bundles and archives omit them. */
+function platformsFor(m: Manifest, platform: string | undefined, fail: (msg: string) => never): Manifest {
+  const hasAny =
+    m.build?.preload?.platforms !== undefined ||
+    Object.values(m.build?.bins ?? {}).some((u) => u.platforms !== undefined) ||
+    Object.values(m.build?.images ?? {}).some((u) => u.platforms !== undefined || typeof u.ld !== "string") ||
+    (m.menu ?? []).some((e) => e.platforms !== undefined) ||
+    m.service?.platforms !== undefined;
+  if (!hasAny) return m;
+  if (m.schema !== 3) fail("per-platform build, menu or service entries require schema 3");
+  const target = platform !== undefined && !Object.hasOwn(m.platforms, platform)
+    ? Object.keys(m.platforms)[0]
+    : platform;
+  const keep = (list: string[] | undefined, what: string): boolean => {
+    if (list === undefined) return true;
+    if (target === undefined) return fail(`${what} is per platform, which only a mod's source may be; build it for one platform`);
+    for (const p of list)
+      if (!Object.hasOwn(m.platforms, p)) fail(`${what} names platform ${p}, which platforms does not list`);
+    return list.includes(target);
+  };
+  const strip = <T extends { platforms?: string[] }>(obj: T): T => {
+    const out = { ...obj };
+    delete out.platforms;
+    return out;
+  };
+  const x = { ...m };
+  if (m.build) {
+    const nextBuild: NonNullable<Manifest["build"]> = { ...m.build };
+    if (m.build.preload) {
+      if (keep(m.build.preload.platforms, "build.preload")) nextBuild.preload = strip(m.build.preload);
+      else delete nextBuild.preload;
+    }
+    if (m.build.bins) {
+      const bins: Record<string, BuildUnit> = {};
+      for (const [k, u] of Object.entries(m.build.bins))
+        if (keep(u.platforms, `build.bins.${k}`)) bins[k] = strip(u);
+      if (Object.keys(bins).length) nextBuild.bins = bins;
+      else delete nextBuild.bins;
+    }
+    if (m.build.images) {
+      const images: Record<string, ImageUnit> = {};
+      for (const [k, img] of Object.entries(m.build.images)) {
+        const ld = img.ld as string | Record<string, string>;
+        if (typeof ld !== "string") {
+          if (target === undefined) return fail(`build.images.${k}.ld is per platform, which only a mod's source may be; build it for one platform`);
+          for (const p of Object.keys(ld))
+            if (!Object.hasOwn(m.platforms, p)) fail(`build.images.${k}.ld names platform ${p}, which platforms does not list`);
+        }
+        if (keep(img.platforms, `build.images.${k}`)) {
+          if (typeof ld !== "string" && !Object.hasOwn(ld, target!))
+            fail(`build.images.${k}.ld has no entry for platform ${target}`);
+          images[k] = { ...strip(img), ld: typeof ld === "string" ? ld : ld[target!] };
+        }
+      }
+      if (Object.keys(images).length) nextBuild.images = images;
+      else delete nextBuild.images;
+    }
+    if (!nextBuild.preload && !Object.keys(nextBuild.bins ?? {}).length)
+      fail(`build: no preload or bins remain for platform ${target}`);
+    x.build = nextBuild;
+  }
+  if (m.menu) {
+    const menu = m.menu.filter((e, i) => keep(e.platforms, `menu[${i}]`)).map(strip);
+    if (menu.length) x.menu = menu;
+    else delete x.menu;
+  }
+  if (m.service) {
+    if (keep(m.service.platforms, "service")) x.service = strip(m.service);
+    else delete x.service;
+  }
+  return x;
+}
+
 /** Throws with a readable message when the manifest is invalid. `platform`: for a mod's source, the
- *  platform it is read for (requiresFor); left out for a bundle, an archive or an installed mod. */
+ *  platform it is read for (requiresFor, platformsFor); left out for a bundle, an archive or an installed mod. */
 export function validateManifest(m: unknown, where = "mod.json", platform?: string): Manifest {
   const fail = (msg: string): never => { throw new Error(`${where}: ${msg}`); };
   validateModSchema(m, where);
-  const x = requiresFor(m, platform, fail);
+  const x = platformsFor(requiresFor(m, platform, fail), platform, fail);
   // installed as manifests/<id>.json and sent whole in one control-link answer (get_manifest)
   const size = new TextEncoder().encode(JSON.stringify(x)).length;
   if (size > device.limits.mod_manifest_max)

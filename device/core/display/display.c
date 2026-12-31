@@ -1,3 +1,6 @@
+#ifdef TG_UI_EW_WAYLAND
+#include "display_dt501.c"
+#else
 /*
  * core.display — display services inside dji_glasses (based on natartos' overlay, see NOTICE).
  *
@@ -1616,3 +1619,4 @@ int tg_mod_init(const tg_host *host) {
     if (r != 0) { TG_LOG(H, TG_ERROR, "no worker thread"); return -1; }
     return 0;
 }
+#endif /* TG_UI_EW_WAYLAND */

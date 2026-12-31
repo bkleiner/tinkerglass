@@ -65,7 +65,7 @@ export interface SessionProgress {
 }
 
 const SETTLE_RE = /started (\d+) ms ago; waiting (\d+) ms before stopping it/;
-const STARTING_RE = /: starting dji_glasses with \d+ module/;
+const STARTING_RE = /: starting \S+ with \d+ module/;
 
 /** The settle wait tgd logged for the start in progress (the last "starting dji_glasses" line
  *  and after it a "waiting N ms" line), as ms still left at device time `nowMs`. */

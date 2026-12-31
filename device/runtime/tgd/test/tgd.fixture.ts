@@ -22,8 +22,9 @@ export const TGD = join(BIN_DIR, "tgd");
 /** The platform tgd is built for in this test file (TG_TEST_TGD_PLATFORM, set before this module
  *  loads: tgd-headless.test.ts); the Goggles 3 when unset. */
 export const PLATFORM = process.env.TG_TEST_TGD_PLATFORM || undefined;
+const DEFINES = (process.env.TG_TEST_TGD_DEFINES || "").split(",").map((s) => s.trim()).filter(Boolean);
 
-before(() => buildHostTgd(REPO, TGD, PLATFORM));
+before(() => buildHostTgd(REPO, TGD, PLATFORM, false, DEFINES));
 after(() => rmSync(BIN_DIR, { recursive: true, force: true }));
 
 // ---- fixtures ----------------------------------------------------------------

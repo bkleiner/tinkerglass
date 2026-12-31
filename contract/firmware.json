@@ -123,7 +123,9 @@
       "name": "DJI SDR Transmission 2",
       "short": "SDR2",
       "latest": "01.03.0603",
-      "headless": true,
+      "ui_kind": "ew_wayland",
+      "screen": { "w": 240, "h": 240 },
+      "limits": { "ui_settle_s": 3 },
       "usb_mode": false,
       "stock_vendor_root": ["ueventd.rc"],
       "adb_manual": "Settings -> USB mode -> UVC / webcam on the touchscreen",
@@ -148,6 +150,7 @@
         "ui_service": "dt501_rx_gui"
       },
       "paths": {
+        "ui_binary": "/system/bin/dt501_rx_gui",
         "radio_reset": "/sys/class/gpio/gpio84/value",
         "radio_power_1": "/sys/class/gpio/gpio6/value",
         "radio_power_2": "",

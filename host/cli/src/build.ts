@@ -201,9 +201,29 @@ export function selectBuildMods(
   if (opts.coreOnly && (opts.only || opts.externalMod))
     throw new Error("--core-only cannot be combined with --only or an explicit mod");
   const platform = opts.platform ?? targetPlatform();
-  const discovered = firmwareInfo(null, platform).headless
+  const fw = firmwareInfo(null, platform);
+  const discovered = fw.headless
     ? discoverMods(root, platform).filter(({ manifest }) => manifest.id === "core.link")
-    : discoverMods(root, platform);
+    : fw.uiKind === "ew_wayland"
+      ? discoverMods(root, platform)
+          .filter(({ manifest }) => manifest.id !== "core.hub")
+          .map((m) => {
+            if (m.manifest.id !== "core.display" || !m.manifest.config?.console_key) return m;
+            return {
+              ...m,
+              manifest: {
+                ...m.manifest,
+                config: {
+                  console_key: {
+                    ...m.manifest.config.console_key,
+                    label: "Swipe left",
+                    help: "Swipe from the right edge toward the left to open tinkerglass. Off: swipes stay DJI's; re-enable from the PC.",
+                  },
+                },
+              },
+            };
+          })
+      : discoverMods(root, platform);
   const readMods = (dirs: string[], kind: string) => {
     const ids = new Set<string>();
     return dirs.map((dir) => {
@@ -452,10 +472,18 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
   };
   bootRc(device.files.boot_rc, "device/runtime/boot/boot.rc", checkBootRc);
   // UI toolkit fonts (device/lib/ui, pre-rendered atlases), next to the runtime, with their licence
-  for (const f of readdirSync(join(root, "device/lib/ui/font")).filter((n) => n.endsWith(".tgf") || n === "OFL.txt").sort()) {
+  const isCompactUi = firmwareInfo(null, targetPlatform()).uiKind === "ew_wayland";
+  const fontDir = join(root, isCompactUi ? "device/lib/ui/font/compact" : "device/lib/ui/font");
+  for (const f of readdirSync(fontDir).filter((n) => n.endsWith(".tgf")).sort()) {
     const rel = `${device.files.ui_fonts}/${f}`;
     mkdirSync(dirname(join(stage, rel)), { recursive: true });
-    copyFileSync(join(root, "device/lib/ui/font", f), join(stage, rel));
+    copyFileSync(join(fontDir, f), join(stage, rel));
+    files.set(rel, { local: join(stage, rel), mode: "0644", label: "file" });
+  }
+  {
+    const rel = `${device.files.ui_fonts}/OFL.txt`;
+    mkdirSync(dirname(join(stage, rel)), { recursive: true });
+    copyFileSync(join(root, "device/lib/ui/font/OFL.txt"), join(stage, rel));
     files.set(rel, { local: join(stage, rel), mode: "0644", label: "file" });
   }
   const runtimeFiles = [...files.keys()];
@@ -497,7 +525,8 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
     }
 
     for (const [name, unit] of Object.entries(m.build?.bins ?? {})) {
-      const rel = `${rootRel}/bin/${name}`, how = withLibs(unit, expand(dir, unit.src), dir);
+      const rel = `${rootRel}/bin/${name}`;
+      const how = withLibs(unit, expand(dir, unit.src), dir);
       compile("exe", rel, ...how);
       if (contract.flat && rel === device.files.link) compile("exe", flatVariant(rel), ...how, contract.flat);
     }
@@ -618,7 +647,7 @@ export async function packMod(root: string, dir: string, panelDir?: string, log?
   if (Object.values(manifest.host ?? {}).some((f) => f.sha256)) throw new Error("host: sha256 is written when the mod is packed; remove it from mod.json");
   const host = hostDir ? (await pinHost(manifest, hostDir)).host : manifest.host;
   const targets = platformManifests(manifest, only).flatMap(({ platform }) => {
-    const own = validateManifest(JSON.parse(source), modDir, platform);   // `requires` differs by platform
+    const own = validateManifest(JSON.parse(source), modDir, platform);   // per-platform requires, build, menu and service differ by platform
     return platformManifests(host ? { ...own, host } : own, platform);
   });
   const panel = new Map<string, Uint8Array>();

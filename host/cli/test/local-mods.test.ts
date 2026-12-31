@@ -308,6 +308,20 @@ test("headless platform builds select only core.link and mods supporting that pl
   const project = makeProjectRoot();
   const prev = process.env.TG_PLATFORM;
   try {
+    mkdirSync(join(project, "device/core/display"), { recursive: true });
+    writeFileSync(join(project, "device/core/display/mod.json"), JSON.stringify({
+      schema: 2, id: "core.display", name: "Display", version: "1.0.0", summary: "core",
+      build: { preload: { src: ["display.c"] } },
+      config: {
+        double_tap: { type: "bool", label: "Double tap", default: true },
+        console_key: { type: "bool", label: "Key", default: true },
+      },
+    }));
+    mkdirSync(join(project, "device/core/hub"), { recursive: true });
+    writeFileSync(join(project, "device/core/hub/mod.json"), JSON.stringify({
+      schema: 2, id: "core.hub", name: "Hub", version: "1.0.0", summary: "core",
+      build: { bins: { tinkerglass_hub: { src: ["hub.c"] } } },
+    }));
     mkdirSync(join(project, "device/core/link"), { recursive: true });
     writeFileSync(join(project, "device/core/link/mod.json"), JSON.stringify({
       schema: 2, id: "core.link", name: "Link", version: "1.0.0", summary: "core",
@@ -323,8 +337,17 @@ test("headless platform builds select only core.link and mods supporting that pl
       service: { run: "daemon" },
     }));
     process.env.TG_PLATFORM = "dt501";
-    assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.link", "sdr_svc"]);
-    assert.deepEqual(selectBuildMods(project, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.link"]);
+    const dtMods = selectBuildMods(project, {});
+    assert.deepEqual(dtMods.map(({ manifest }) => manifest.id), ["core.display", "core.link", "core.menu", "sdr_svc"]);
+    const dtCfg = dtMods.find(({ manifest }) => manifest.id === "core.display")?.manifest.config;
+    assert.deepEqual(Object.keys(dtCfg ?? {}), ["console_key"]);
+    assert.equal(dtCfg?.console_key?.label, "Swipe left");
+    assert.deepEqual(selectBuildMods(project, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.display", "core.link", "core.menu"]);
+    const g3Mods = selectBuildMods(project, { platform: "goggles3" });
+    const g3Cfg = g3Mods.find(({ manifest }) => manifest.id === "core.display")?.manifest.config;
+    assert.deepEqual(Object.keys(g3Cfg ?? {}).sort(), ["console_key", "double_tap"]);
+    assert.equal(g3Cfg?.console_key?.label, "Key");
+    assert.equal(g3Cfg?.double_tap?.label, "Double tap");
     assert.throws(() => selectBuildMods(project, { only: ["goggles_only"], platform: "dt501" }), /does not support platform dt501/);
     assert.throws(() => selectBuildMods(project, { only: ["goggles_only"], platform: "zv300" }), /does not support platform zv300/);
     const extGoggles = join(project, "mods-external", "goggles_only");
@@ -333,7 +356,7 @@ test("headless platform builds select only core.link and mods supporting that pl
     // an unsupported local checkout shadowing a supported tracked mod must not break --only
     writeMod(join(project, "mods-external", "sdr_svc"), "sdr_svc");
     const picked = selectBuildMods(project, { only: ["sdr_svc"], platform: "dt501" });
-    assert.deepEqual(picked.map(({ manifest }) => manifest.id), ["core.link", "sdr_svc"]);
+    assert.deepEqual(picked.map(({ manifest }) => manifest.id), ["core.display", "core.link", "core.menu", "sdr_svc"]);
     assert.equal(picked.find(({ manifest }) => manifest.id === "sdr_svc")?.dir, sdrDir);
   } finally {
     if (prev === undefined) delete process.env.TG_PLATFORM;

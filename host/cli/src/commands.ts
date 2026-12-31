@@ -58,9 +58,11 @@ type DevRun<O = object> = Run<O & DeviceOpts>;
 
 /** A picture for snap / --snap: what the panel shows (the display's own output, video and UI), or
  *  with --ui the UI canvas alone (needs a session; --alpha keeps its transparency). */
-function snapShot(dev: Device, o: SnapOpts, scale: number): Promise<Shot> {
+function snapShot(dev: Device, o: SnapOpts, scale: number, fw?: FirmwareInfo): Promise<Shot> {
   const s = o.scale ?? scale;
-  return o.ui ? screenshot(dev, { scale: s, opaque: !o.alpha }) : panelShot(dev, { scale: s });
+  if (o.ui || fw?.uiKind === "ew_wayland")
+    return screenshot(dev, { scale: s, opaque: !o.alpha, screen: fw?.screen });
+  return panelShot(dev, { scale: s });
 }
 interface SnapOpts { scale?: number; ui?: boolean; alpha?: boolean }
 /** Options of a command that takes a picture. */
@@ -978,12 +980,12 @@ snapOptions(deviceOptions(dev.command("open").description("start a mod's app as 
   .option("--settle <ms>", "wait before the screenshot", int(0), 1500)
   .action(act<DeviceOpts & SnapOpts & { args?: string; snap?: string; settle: number }>((r) => {
     const [name] = r.args;
-    return withGoggles(r, async ({ dev }) => {
+    return withGoggles(r, async ({ dev, firmware }) => {
       await launchApp(dev, name, (r.opts.args ?? "").split(/\s+/).filter(Boolean));
       const { snap } = r.opts;
       if (snap) {
         await sleep(r.opts.settle);
-        const shot = await snapShot(dev, r.opts, 2);
+        const shot = await snapShot(dev, r.opts, 2, firmware(null));
         writeFileSync(snap, png(shot.w, shot.h, shot.rgba));
       }
       r.out(`started ${name}${snap ? `; ${snap}` : ""}`, { ok: true, app: name, snap });
@@ -993,8 +995,8 @@ snapOptions(deviceOptions(dev.command("open").description("start a mod's app as 
 
 snapOptions(deviceOptions(dev.command("snap").description("screenshot of what the goggles' panel shows (FPV video, cameras and UI) as PNG; says when it had to be put together from the display's layers")))
   .argument("[file]", "the PNG to write (default snap-<time>.png)")
-  .action(act<DeviceOpts & SnapOpts>((r) => withGoggles(r, async ({ dev }) => {
-    const shot = await snapShot(dev, r.opts, 1);
+  .action(act<DeviceOpts & SnapOpts>((r) => withGoggles(r, async ({ dev, firmware }) => {
+    const shot = await snapShot(dev, r.opts, 1, firmware(null));
     const file = r.args[0] ?? `snap-${Date.now()}.png`;
     writeFileSync(file, png(shot.w, shot.h, shot.rgba));
     const notes = shot.notes?.length ? `\n  note: ${shot.notes.join("\n  note: ")}` : "";
@@ -1012,12 +1014,12 @@ snapOptions(deviceOptions(dev.command("key").description(`press goggle buttons (
     const keys = r.args.map((k) => k.toUpperCase());
     const bad = keys.filter((k) => !isKey(k));
     if (bad.length) throw new Error(`unknown key: ${bad.join(", ")} (keys: ${KEYS.join(", ")})`);
-    return withGoggles(r, async ({ dev }) => {
+    return withGoggles(r, async ({ dev, firmware }) => {
       await pressKeys(dev, keys as KeyName[], { holdMs: r.opts.hold, gapMs: r.opts.gap });
       const { snap } = r.opts;
       if (!snap) { r.out(`pressed ${keys.join(" ")}`, { ok: true, keys }); return 0; }
       await sleep(r.opts.settle);
-      const shot = await snapShot(dev, r.opts, 2);
+      const shot = await snapShot(dev, r.opts, 2, firmware(null));
       writeFileSync(snap, png(shot.w, shot.h, shot.rgba));
       r.out(`pressed ${keys.join(" ")}; ${snap}`, { ok: true, keys, file: snap, w: shot.w, h: shot.h });
       return 0;
@@ -1075,7 +1077,7 @@ readingOptions(program.command("doctor").description("read-only check of this ma
           add("tinkerglass", true, s ? `${s.version} ${isHealthy(s) ? "healthy" : s.session.running ? "starting" : "not running"}` : "not installed");
           if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
         }
-        if (t && !fw.headless) add("stock UI service", t.stock_ui === "running" || t.session.running, `init.svc.dji_glasses=${t.stock_ui || "?"}${t.session.running ? " (session running)" : ""}`);
+        if (t && !fw.headless) add("stock UI service", t.stock_ui === "running" || t.session.running, `init.svc.${fw.uiService}=${t.stock_ui || "?"}${t.session.running ? " (session running)" : ""}`);
         await detectOtherMods(g.device(), fw.platform).then((m) => {
           const unread = m.unreadable.length ? `; unreadable: ${m.unreadable.join(", ")}` : "";
           if (m.blocking.length > 0) {

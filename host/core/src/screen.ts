@@ -20,7 +20,7 @@ export const SCALES = device.limits.screencap_scales;
 
 /** Take one screenshot. `opaque` (default) sets alpha to 255: the UI is
  *  composited over the video, and transparent parts are dark in practice. */
-export async function screenshot(dev: Device, opts: { scale?: number; opaque?: boolean; timeoutMs?: number } = {}): Promise<Shot> {
+export async function screenshot(dev: Device, opts: { scale?: number; opaque?: boolean; timeoutMs?: number; screen?: { w: number; h: number } } = {}): Promise<Shot> {
   const want = SCALES.includes(opts.scale ?? 1) ? (opts.scale ?? 1) : 1;
   const req = devPath("run", device.files.screencap_req), cap = devPath("run", device.files.screencap);
   const err = `${cap}.err`;
@@ -37,7 +37,7 @@ export async function screenshot(dev: Device, opts: { scale?: number; opaque?: b
   if (!ready) throw new Error("no screenshot: is a session running with core.display? (status, logs)");
   const bgra = await dev.pull(cap);
   // an older core.display ignores the scale: accept any of the known sizes
-  const { w: W, h: H } = device.screen;
+  const { w: W, h: H } = opts.screen ?? device.screen;
   const scale = SCALES.find((s) => bgra.length === (W / s) * (H / s) * 4);
   if (!scale) throw new Error(`screenshot has an unexpected size (${bgra.length} bytes)`);
   const rgba = bgra;

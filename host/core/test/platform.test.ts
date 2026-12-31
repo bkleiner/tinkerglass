@@ -210,7 +210,10 @@ test("SDR Transmission 2 (dt501) resolves from eagle4_dt501, build and increment
   assert.equal(sdr.platform, "dt501");
   assert.equal(sdr.status, "supported");
   assert.equal(sdr.latest, "01.03.0603");
-  assert.equal(sdr.headless, true);
+  assert.equal(sdr.headless, false);
+  assert.equal(sdr.uiKind, "ew_wayland");
+  assert.deepEqual(sdr.screen, { w: 240, h: 240 });
+  assert.equal(sdr.uiService, "dt501_rx_gui");
   assert.equal(sdr.usbMode, false);
   assert.equal(sdr.bootStart, false);
   assert.equal(sdr.adbCmdId, null);
@@ -225,8 +228,8 @@ test("SDR Transmission 2 (dt501) resolves from eagle4_dt501, build and increment
   const dev = mockDevice({ "ro.product.device": "eagle4_dt501", "ro.dji.build.version": "10.00.03.58" });
   await connected(dev);
   assert.deepEqual(
-    [dev.firmware?.platform, dev.firmware?.version, dev.firmware?.status, dev.firmware?.headless, dev.firmware?.bootStart],
-    ["dt501", "01.03.0603", "supported", true, false],
+    [dev.firmware?.platform, dev.firmware?.version, dev.firmware?.status, dev.firmware?.headless, dev.firmware?.uiKind, dev.firmware?.bootStart],
+    ["dt501", "01.03.0603", "supported", false, "ew_wayland", false],
   );
   assert.equal(installsEnforcing(dev.firmware), false);
   assert.match(stayedEnforcing(sdr), /tg dev permissive on/);

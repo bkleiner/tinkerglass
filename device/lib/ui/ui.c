@@ -119,6 +119,7 @@ int tg_ui_load_palette(tg_ui *ui) {
 
 /* ---- NV12 (BT.709, limited range), 2048-byte stride ---------------------- */
 
+#ifndef TG_UI_EW_WAYLAND
 #define STRIDE 2048                     /* the video plane wants 256-aligned NV12 strides */
 #define LUMA (STRIDE * TG_UI_H)
 #define FRAME_BYTES (LUMA + LUMA / 2)
@@ -143,6 +144,7 @@ __attribute__((unused)) static void to_nv12(const uint32_t *px, uint8_t *out) {
         }
     }
 }
+#endif
 
 /* ---- screenshots (tg dev snap) while the app is in front --------------------- */
 
@@ -345,6 +347,7 @@ void ui_state_poll(tg_ui *ui) {
     if (*token && strcmp(token, ui->st_written)) st_write(ui, 1);
 }
 
+#if !defined(TG_HOST) || !defined(TG_UI_EW_WAYLAND)
 /* An app's lock file, which core.display checks every round and removes when nobody holds it. That
  * can fall between our open and our lock: the lock counts only while the path still names the locked
  * file. Its check also takes the lock for a moment, so one refusal does not mean another app. */
@@ -360,9 +363,11 @@ static int lock_file(const char *path) {
     }
     return -1;
 }
+#endif
 
 /* ---- core.display's socket ------------------------------------------------ */
 
+#ifndef TG_UI_EW_WAYLAND
 /* One datagram to core.display's worker: a button sound, or 'f' (popup frame). 1 sent, else 0 with errno. */
 static int display_send(tg_ui *ui, unsigned char what) {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
@@ -480,6 +485,9 @@ __attribute__((unused)) static int popup_shown(void) {
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POPUP ".shown");
     return access(p, F_OK) == 0;
 }
+#else
+static void popup_close(tg_ui *ui) { (void)ui; }
+#endif
 
 enum { UI_KEY_BACK_HELD = TG_UI_CLICK + 1 };
 
@@ -516,6 +524,7 @@ static int pointer_event(tg_ui *ui, int x, int y, int click) {
     ui->pointing = 1;
     /* a list the click opens goes under the clicked row, which may not be the drawn selection */
     if (click && t.zone == TG_UI_ITEM) ui_row_box(ui, t.index);
+    if (click && t.zone == TG_UI_CUSTOM && t.index == UI_HIT_BACK) return TG_UI_BACK;
     return click ? TG_UI_CLICK : TG_UI_POINT;
 }
 
@@ -532,6 +541,9 @@ void tg_ui_target_add(tg_ui *ui, int x, int y, int w, int h, int id) { ui_hit_ad
 void tg_ui_targets_clear(tg_ui *ui) { ui->nhits = 0; }
 
 #ifndef TG_HOST
+#ifdef TG_UI_EW_WAYLAND
+#include "ui_dt501.c"
+#else
 /* ---- device: DJI display HAL ------------------------------------------- */
 
 typedef struct { const char *name; void *attach, *detach, *rsv; } hal_dev_t;
@@ -944,6 +956,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
     }
     return TG_UI_EXIT;
 }
+#endif
 
 #else
 /* ---- host builds: frames to files, keys from $TG_UI_KEYS ------------------ */
@@ -970,7 +983,9 @@ static int token_key(tg_ui *ui, const char *tok) {
 int tg_ui_present(tg_ui *ui) {
     if (ui->canvas) return -1;
     ui_state_flush(ui);
+#ifndef TG_UI_EW_WAYLAND
     if (ui->popup) popup_present(ui);
+#endif
     const char *pat = getenv("TG_UI_DUMP");      /* e.g. /tmp/x/frame-%03d.ppm */
     ui->pushed++;
     if (!pat) return 0;
@@ -1042,6 +1057,9 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
 }
 
 void tg_ui_key_sound(tg_ui *ui, int k) {
+#ifdef TG_UI_EW_WAYLAND
+    (void)ui; (void)k;
+#else
     if (ui->key_sounds && k >= TG_UI_UP && k <= TG_UI_BACK) {
         int ok = display_send(ui, 's');
         if (!ok && !ui->sound_warned) {
@@ -1054,6 +1072,7 @@ void tg_ui_key_sound(tg_ui *ui, int k) {
             ui->sound_warned = 1;
         } else if (ok) ui->sound_warned = 0;
     }
+#endif
 }
 
 void tg_ui_key_sounds(tg_ui *ui) { ui->key_sounds = 1; }
@@ -1072,7 +1091,7 @@ static tg_ui *open_common(const char *app, int popup, int x, int y, int w, int h
     ui->pop_x = x; ui->pop_y = y; ui->pop_w = w; ui->pop_h = h;
     snprintf(ui->app, sizeof ui->app, "%s", app ? app : "ui");
     ui->lease_fd = ui->key_fd[0] = ui->key_fd[1] = ui->popup_fd = ui->popup_lock = ui->sound_fd = -1;
-#ifndef TG_HOST
+#if !defined(TG_HOST) && !defined(TG_UI_EW_WAYLAND)
     for (int i = 0; i < UI_MOTION_DEVS; i++) ui->motion_fd[i] = -1;
     ui->motion_watch = -1;
     ui->motion = 1;
@@ -1092,6 +1111,17 @@ static tg_ui *open_common(const char *app, int popup, int x, int y, int w, int h
     ui->clip = (ui_box){ 0, 0, TG_UI_W, TG_UI_H };
     if (!ui->px || ui_fonts_load(ui, fonts) < 0) goto fail;
     tg_ui_load_palette(ui);   /* the theme in force, for programs that never poll the file */
+#if defined(TG_UI_EW_WAYLAND) && !defined(TG_HOST)
+    (void)popup;
+    if (lease_take(ui) < 0 || screen_open(ui) < 0) goto fail;
+    first_frame(ui, draw, ctx);
+    if (!ui->pushed || keys_open(ui) < 0) goto fail;
+    ui_log(ui, 'I', "in front");
+    ui->st_live = 1;
+    ui_state_flush(ui);
+    return ui;
+#else
+#ifndef TG_UI_EW_WAYLAND
     if (popup) {
         /* the UI shows the card over itself; wait for core.display to say so */
         int rc = popup_open(ui);
@@ -1119,6 +1149,9 @@ static tg_ui *open_common(const char *app, int popup, int x, int y, int w, int h
         if (popup == 2) goto fail;
         ui->pushed = 0;
     }
+#else
+    (void)popup;
+#endif
 #ifndef TG_HOST
     ui->nv12 = malloc(FRAME_BYTES);
     if (!ui->nv12) goto fail;
@@ -1133,6 +1166,7 @@ static tg_ui *open_common(const char *app, int popup, int x, int y, int w, int h
     ui->st_live = 1;
     ui_state_flush(ui);
     return ui;
+#endif
 fail:
     tg_ui_close(ui);
     return NULL;
@@ -1144,7 +1178,7 @@ tg_ui *tg_ui_open_canvas(const char *app) {
     snprintf(ui->app, sizeof ui->app, "%s", app ? app : "ui");
     ui->canvas = 1;
     ui->lease_fd = ui->key_fd[0] = ui->key_fd[1] = ui->popup_fd = ui->popup_lock = ui->sound_fd = -1;
-#ifndef TG_HOST
+#if !defined(TG_HOST) && !defined(TG_UI_EW_WAYLAND)
     for (int i = 0; i < UI_MOTION_DEVS; i++) ui->motion_fd[i] = -1;
     ui->motion_watch = -1;
 #endif
@@ -1173,10 +1207,14 @@ tg_ui *tg_ui_open_popup_at(const char *app, int x, int y, int w, int h) {
 }
 
 void tg_ui_hide(tg_ui *ui) {
+#ifdef TG_UI_EW_WAYLAND
+    (void)ui;
+#else
     if (!ui || !ui->popup) return;
     popup_close(ui);
     /* core.display drops its answer as it removes the card; bounded, should it be gone */
     for (int i = 0; i < 250 && popup_shown(); i++) usleep(2000);
+#endif
 }
 
 void tg_ui_close(tg_ui *ui) {
@@ -1185,8 +1223,13 @@ void tg_ui_close(tg_ui *ui) {
     st_write(ui, 0);
     keys_close(ui);
     if (ui->sound_fd >= 0) close(ui->sound_fd);
+#ifdef TG_UI_EW_WAYLAND
+    screen_close(ui);
+    lease_give(ui);              /* the stock UI comes back after our surface is gone */
+#else
     lease_give(ui);              /* the GUI comes back on top first */
     screen_close(ui);
+#endif
     ui_log(ui, 'I', "closed");
     ui_fonts_free(ui);
     free(ui->px);

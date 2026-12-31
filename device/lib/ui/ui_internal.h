@@ -3,7 +3,7 @@
 #define TG_UI_INTERNAL_H
 
 #include "tg_popup.h"
-#ifndef TG_HOST
+#if !defined(TG_HOST) && !defined(TG_UI_EW_WAYLAND)
 #include "motion.h"
 #endif
 #include <pthread.h>
@@ -34,6 +34,9 @@ typedef struct { int x, y, w, h; tg_ui_target t; } ui_hit;
 #define POP_Y 70
 #define POP_W 1240
 #define POP_H 940
+
+/* custom target id used by compact back button */
+#define UI_HIT_BACK (-100)
 
 /* exclusive x1/y1; empty when x1 <= x0 */
 typedef struct { int x0, y0, x1, y1; } ui_box;
@@ -66,10 +69,18 @@ struct tg_ui {
     int64_t opened_ms, back_down_ms[2];  /* the goggles' Back, the controller's */
     int key_sounds, sound_fd, sound_warned;
     /* Motion 3 */
-#ifndef TG_HOST
+#if !defined(TG_HOST) && !defined(TG_UI_EW_WAYLAND)
     int motion, motion_fd[UI_MOTION_DEVS], motion_watch, grab_warned;   /* watch: inotify on the input nodes */
-    int64_t served_ms;
     tgm_touch touch;
+#endif
+#ifndef TG_HOST
+    int64_t served_ms;
+#endif
+#ifdef TG_UI_EW_WAYLAND
+    int scroll_px, scroll_max;
+    uint64_t scroll_key;
+    int in_modal;
+    void *wl_ctx;
 #endif
     int pointer;                     /* the pointer is reported, not the trigger's OK */
     int pointing;                    /* the pointer, not a button, moved the selection last */

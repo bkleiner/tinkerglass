@@ -1180,6 +1180,9 @@ static void remember_load(console_t *c) {
     int n = sscanf(b, "%d %d %d %d %d %d %d", &tab, &layout, &sel[0], &sel[1], &sel[2], &sel[3], &sel[4]);
     if (!(layout == 2 && n == NTABS + 2) && !(layout == 1 && n == NTABS + 1)) return;
     if (tab < 0 || tab >= NTABS) return;
+#ifdef TG_UI_EW_WAYLAND
+    if (tab == TAB_HOME) tab = TAB_MODS;
+#endif
     c->tab = tab;
     memcpy(c->sel, sel, sizeof sel);
 }
@@ -1520,7 +1523,11 @@ static int pointer_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
             c->page = -1;
         }
         switch_tab(c, t.index);
+#ifdef TG_UI_EW_WAYLAND
+        c->content = 1;
+#else
         c->content = 0;
+#endif
         return 0;
     }
     if (t.zone == TG_UI_NOWHERE && key == TG_UI_CLICK)   /* beside the card: close, as Back would */
@@ -1546,8 +1553,13 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     if (key == TG_UI_EXIT) return 1;
     if (key == TG_UI_POINT || key == TG_UI_CLICK) return pointer_key(ui, c, f, key);
     if (!c->content) {
+#ifdef TG_UI_EW_WAYLAND
+        if (key == TG_UI_UP) switch_tab(c, c->tab <= TAB_MODS ? TAB_INFO : c->tab - 1);
+        if (key == TG_UI_DOWN) switch_tab(c, c->tab >= TAB_INFO || c->tab < TAB_MODS ? TAB_MODS : c->tab + 1);
+#else
         if (key == TG_UI_UP) switch_tab(c, (c->tab - 1 + NTABS) % NTABS);
         if (key == TG_UI_DOWN) switch_tab(c, (c->tab + 1) % NTABS);
+#endif
         int enter = scrolls(c) ? tg_ui_pane_more(ui) > 0 : tg_ui_move(f->it, f->n, 0, 0) >= 0;
         if ((key == TG_UI_RIGHT || key == TG_UI_OK) && enter) {
             c->content = 1;
@@ -1661,7 +1673,11 @@ int main(int argc, char **argv) {
     link_apps();
     sort_mods();
     sort_home();
+#ifdef TG_UI_EW_WAYLAND
+    static first_t s = { .c = { .tab = TAB_MODS, .page = -1, .follow = -1, .action = ACT_NONE } };
+#else
     static first_t s = { .c = { .page = -1, .follow = -1, .action = ACT_NONE } };
+#endif
     remember_load(&s.c);
     tg_ui *ui = tg_ui_open_popup_drawn("settings", draw_first, &s);
     if (!ui) return 1;

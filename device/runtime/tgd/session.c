@@ -230,7 +230,7 @@ static void record_crash(const char *why) {
     snprintf(line, sizeof line, "%s %s; suspect=%s%s%s\n", ts, why, suspect, detail[0] ? "; " : "", detail);
     statef(p, sizeof p, TG_FILE_LAST_CRASH);
     tgc_write_str(p, line);
-    tgc_log('E', "tgd", "dji_glasses %s; suspect=%s%s%s", why, suspect, detail[0] ? "; " : "", detail);
+    tgc_log('E', "tgd", "%s %s; suspect=%s%s%s", TG_UI_BASENAME, why, suspect, detail[0] ? "; " : "", detail);
 }
 
 /* Age of a process in ms (/proc/<pid>/stat starttime against /proc/uptime);
@@ -369,9 +369,9 @@ static void kill_leftover_ui(void) {
         char p[64], cmd[256];
         snprintf(p, sizeof p, "/proc/%s/cmdline", e->d_name);
         if (tgc_read(p, cmd, sizeof cmd) <= 0) continue;
-        if (!strcmp(cmd, TG_PATH_UI_BINARY) || !strcmp(cmd, "dji_glasses")) {
+        if (!strcmp(cmd, TG_PATH_UI_BINARY) || !strcmp(cmd, TG_UI_BASENAME)) {
             pid_t pid = (pid_t)atoi(e->d_name);
-            tgc_log('W', "tgd", "leftover dji_glasses pid %d, terminating", (int)pid);
+            tgc_log('W', "tgd", "leftover %s pid %d, terminating", TG_UI_BASENAME, (int)pid);
             kill(pid, SIGTERM);
         }
     }
@@ -457,7 +457,12 @@ static pid_t spawn_ui(const char *preload, int expected) {
 #ifdef TG_FLAT_PREFIX
     setenv("TG_CURRENT_DIR", TG_PATH_CURRENT, 1);   /* for mods built for these goggles' other layout */
 #endif
-    execl(ui, "dji_glasses", "-g", "-f", (char *)NULL);
+#ifdef TG_UI_EW_WAYLAND
+    setenv("XDG_RUNTIME_DIR", TG_PATH_RAM_TMP, 0);
+    execl(ui, TG_UI_BASENAME, (char *)NULL);
+#else
+    execl(ui, TG_UI_BASENAME, "-g", "-f", (char *)NULL);
+#endif
     _exit(127);
 }
 
@@ -767,7 +772,7 @@ static int session(int boot, int detach, int handover) {
 
     clear_run();
     if (HEADLESS) tgc_log('I', "tgd", "%s: starting the headless session", mode);
-    else tgc_log('I', "tgd", "%s: starting dji_glasses with %d module(s)", mode, expected);
+    else tgc_log('I', "tgd", "%s: starting %s with %d module(s)", mode, TG_UI_BASENAME, expected);
     int kept = stop_stock(handover);
     if (kept) {
         /* stopped before anything was taken over: the stock UI simply stays */
@@ -981,7 +986,7 @@ static int session(int boot, int detach, int handover) {
                 runf(p, sizeof p, TG_FILE_RESTART_REQ);
                 if (tgc_exists(p)) {
                     unlink(p);
-                    tgc_log('I', "tgd", "dji_glasses %s on request, restarting", why);
+                    tgc_log('I', "tgd", "%s %s on request, restarting", TG_UI_BASENAME, why);
                 } else {
                     record_crash(why);
                     if (tgc_mono_ms() - window_start > TG_LIMIT_CRASH_WINDOW_S * 1000LL) {

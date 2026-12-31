@@ -22,6 +22,8 @@ FACES = {"regular": ("AtkinsonHyperlegible-Regular.ttf", None), "bold": ("Atkins
 # name -> (face, size in px)
 FONTS = {"body": ("regular", 34), "strong": ("bold", 34), "small": ("regular", 26), "title": ("bold", 52),
          "mono": ("mono", 26)}
+COMPACT_FONTS = {"body": ("regular", 21), "strong": ("bold", 21), "small": ("regular", 17), "title": ("bold", 24),
+                 "mono": ("mono", 16)}
 EXTRA = "·…–—‹›°×"
 CHARS = [chr(c) for c in range(32, 127)] + list(EXTRA)
 
@@ -54,6 +56,13 @@ def main() -> int:
         blob = build(face, px)
         out.write_bytes(blob)
         print(f"{out.name}: {len(blob)} bytes")
+    compact = HERE / "compact"
+    compact.mkdir(exist_ok=True)
+    for name, (face, px) in COMPACT_FONTS.items():
+        out = compact / f"{name}.tgf"
+        blob = build(face, px)
+        out.write_bytes(blob)
+        print(f"compact/{out.name}: {len(blob)} bytes")
     return 0
 
 

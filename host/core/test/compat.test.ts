@@ -376,6 +376,110 @@ test("a checkout's requires is checked for the target; an archive with a per-pla
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a checkout's per-platform build, image, menu and service entries resolve for the target", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-compat-platforms-"));
+  try {
+    const manifest = {
+      schema: 3, sdk: "^1.0.0", id: "combo", name: "Combo", version: "1.0.0", summary: "test",
+      platforms: { zv902: "1.0.1600", dt501: "1.3.603" },
+      build: {
+        preload: { src: ["main.c"], platforms: ["zv902"] },
+        bins: {
+          ui_bin: { src: ["ui.c"], platforms: ["zv902"] },
+          common: { src: ["common.c"] },
+        },
+        images: {
+          "cp.bin": { src: "cp.c", ld: "cp.ld", max: 1024, platforms: ["zv902"] },
+          "hook.bin": { src: "hook.c", ld: { zv902: "hook.ld", dt501: "hook_dt501.ld" }, max: 1024 },
+        },
+      },
+      menu: [{ label: "Open", run: "ui_bin", platforms: ["zv902"] }],
+      service: { run: "common", platforms: ["dt501"] },
+    };
+    const write = (m: object) => writeFileSync(join(dir, "mod.json"), JSON.stringify(m));
+    writeFileSync(join(dir, "main.c"), "int f(void) { return 0; }\n");
+    write(manifest);
+
+    const g3 = validateManifest(manifest, "mod.json", "zv902");
+    assert.ok(g3.build?.preload && !("platforms" in g3.build.preload));
+    assert.ok(g3.build?.bins?.ui_bin && !("platforms" in g3.build.bins.ui_bin));
+    assert.ok(g3.build?.bins?.common);
+    assert.ok(g3.build?.images?.["cp.bin"] && !("platforms" in g3.build.images["cp.bin"]));
+    assert.equal(g3.build?.images?.["hook.bin"]?.ld, "hook.ld");
+    assert.equal(g3.menu?.length, 1);
+    assert.ok(!("platforms" in g3.menu![0]));
+    assert.equal(g3.service, undefined);
+
+    const dt = validateManifest(manifest, "mod.json", "dt501");
+    assert.equal(dt.build?.preload, undefined);
+    assert.equal(dt.build?.bins?.ui_bin, undefined);
+    assert.ok(dt.build?.bins?.common);
+    assert.equal(dt.build?.images?.["cp.bin"], undefined);
+    assert.equal(dt.build?.images?.["hook.bin"]?.ld, "hook_dt501.ld");
+    assert.equal(dt.menu, undefined);
+    assert.deepEqual(dt.service, { run: "common" });
+
+    assert.equal(checkModDir(dir, { target: "g3" }).ok, true);
+    assert.equal(checkModDir(dir, { target: "dt501" }).ok, true);
+
+    // unsupported target platform resolves via the first declared platform so callers report manifest.platform-missing
+    assert.doesNotThrow(() => validateManifest(manifest, "mod.json", "zv300"));
+    const unsupported = checkModDir(dir, { target: "n3" });
+    assert.equal(byRule(unsupported, "manifest.invalid").length, 0);
+    assert.equal(byRule(unsupported, "manifest.platform-missing").length, 1);
+
+    // unknown platform fails regardless of target
+    write({ ...manifest, build: { ...manifest.build, preload: { src: ["main.c"], platforms: ["zv30"] } } });
+    assert.match(byRule(checkModDir(dir, { target: "dt501" }), "manifest.invalid")[0].message, /names platform zv30/);
+
+    // unresolved platforms in a release archive fails release.invalid
+    const files = [{ path: "mods/combo/combo.so", data: preloadElf({ tg_mod_id: "combo" }), mode: "0644", label: "lib" }] as const;
+    const unresolved = await checkRelease(await releaseZip(manifest as unknown as Manifest, [...files]), { target: "g3" });
+    assert.match(byRule(unresolved, "release.invalid")[0].message, /is per platform/);
+
+    // unresolved per-platform image ld in a release archive fails release.invalid
+    const unresolvedLd = {
+      ...manifest,
+      build: { bins: { common: { src: ["common.c"] } }, images: { "hook.bin": { src: "hook.c", ld: { zv902: "hook.ld" }, max: 1024 } } },
+      menu: undefined, service: undefined,
+    };
+    const rLd = await checkRelease(await releaseZip(unresolvedLd as unknown as Manifest, [{ path: "mods/combo/bin/common", data: preloadElf({}), mode: "0755", label: "exec" }]), { target: "g3" });
+    assert.match(byRule(rLd, "release.invalid")[0].message, /ld is per platform/);
+
+    // filtering out all preload and bins fails validation
+    assert.throws(() => validateManifest({
+      ...manifest,
+      build: { bins: { only_g3: { src: ["a.c"], platforms: ["zv902"] } } },
+      menu: undefined, service: undefined,
+    }, "mod.json", "dt501"), /no preload or bins remain/);
+
+    // filtering out a bin while keeping a menu entry referencing it fails validation
+    assert.throws(() => validateManifest({
+      ...manifest,
+      menu: [{ label: "Open", run: "ui_bin" }],
+      service: undefined,
+    }, "mod.json", "dt501"), /menu entry runs unknown binary ui_bin/);
+
+    // filtering out a bin while keeping a service referencing it fails validation
+    assert.throws(() => validateManifest({
+      ...manifest,
+      build: { bins: { common: { src: ["common.c"], platforms: ["zv902"] }, other: { src: ["other.c"] } } },
+      menu: undefined,
+      service: { run: "common" },
+    }, "mod.json", "dt501"), /service runs unknown binary common/);
+
+    // schema 2 rejects per-platform build entries and per-platform image ld
+    assert.throws(() => validateManifest({
+      schema: 2, id: "old", name: "Old", version: "1.0.0", summary: "test",
+      build: { preload: { src: ["main.c"], platforms: ["zv902"] } },
+    }, "mod.json", "zv902"), /require schema 3/);
+    assert.throws(() => validateManifest({
+      schema: 2, id: "old", name: "Old", version: "1.0.0", summary: "test",
+      build: { bins: { common: { src: ["c.c"] } }, images: { "hook.bin": { src: "h.c", ld: { zv902: "h.ld" }, max: 1024 } } },
+    }, "mod.json", "zv902"), /require schema 3/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("invalid mod.json is reported as a compatibility issue", () => {
   const dir = mkdtempSync(join(tmpdir(), "tg-compat-bad-"));
   try {
@@ -405,7 +509,7 @@ test("dt501 compatibility profile comes from the contract", () => {
   assert.equal(dt.firmware, "01.03.0603");
   assert.equal(dt.enforcing, false);
   assert.equal(dt.flatVendor, false);
-  assert.equal(dt.headless, true);
+  assert.equal(dt.headless, false);
   assert.equal(dt.usbMode, false);
   assert.equal(dt.bootStart, false);
   assert.throws(() => getCompatProfile("dt501", "01.00.0900"), /not dt501/);
@@ -436,7 +540,8 @@ test("dt501 rules accept a headless service mod and flag UI, USB, /dev/mem and G
   const uiReport = checkManifest(uiManifest, { target: "dt501" });
   assert.equal(uiReport.ok, false);
   const uiIssues = byRule(uiReport, "dt501.headless-ui");
-  assert.equal(uiIssues.length, 6);
+  assert.equal(uiIssues.length, 1);
+  assert.match(uiIssues[0].message, /core\.hub/);
   assert.ok(uiIssues.every((i) => i.file === "mod.json" && i.severity === "error"));
 
   const dir = mkdtempSync(join(tmpdir(), "tg-compat-dt501-"));

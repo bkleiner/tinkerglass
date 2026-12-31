@@ -251,7 +251,7 @@ static int is_ui_process(void) {
     if (tgc_read("/proc/self/cmdline", cmd, sizeof cmd) <= 0) return 0;
     const char *base = strrchr(cmd, '/');
     base = base ? base + 1 : cmd;
-    return strcmp(base, "dji_glasses") == 0;
+    return strcmp(base, TG_UI_BASENAME) == 0;
 }
 
 static void init_module(const char *path, int idx) {

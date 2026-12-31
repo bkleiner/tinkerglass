@@ -57,6 +57,10 @@ The compatibility contract is:
   (`"network": { "zv902": "^0.3.0" }`): only the platforms it names, which `platforms` must list too,
   require that mod. The build resolves it, so bundles and archives carry plain ranges.
 - `platforms`: map from device platform IDs to firmware SemVer ranges on which the mod can load.
+  In a mod's source, `build.preload`, entries of `build.bins` and `build.images`, entries of `menu`,
+  and `service` may carry a `platforms` array restricting them to a subset of those IDs, and
+  `build.images.<name>.ld` may map platform IDs to linker script paths; the build resolves them for
+  the target platform so bundles and archives omit them.
 
 Before installation, the planner checks each selected schema 3 mod's `sdk` range against the
 bundle's SDK version. It checks that every required mod is selected with a matching version, and

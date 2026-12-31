@@ -205,12 +205,14 @@ static int touch(tg_ui *ui, int x, int y, int w, int h, uint64_t what) {
     return !box_empty(box_cut(b, ui->clip));
 }
 
+#ifndef TG_UI_EW_WAYLAND
 /* the drawing calls from here on are a new part of the pane */
 static void part(tg_ui *ui) {
     if (!ui->rec) return;
     if (ui->nparts < UI_PARTS) ui->part[ui->nparts++] = (ui_part){ 0 };
     else ui->part[UI_PARTS - 1].hash = mix(ui->part[UI_PARTS - 1].hash, 1);
 }
+#endif
 
 /* ---- pixels ------------------------------------------------------------ */
 
@@ -413,6 +415,7 @@ static void edge(tg_ui *ui, int x, int y, int w, int h, int r, int t, uint32_t a
     tg_ui_rect(ui, x + w - 2, y, 2, h, 0, b);
 }
 
+#ifndef TG_UI_EW_WAYLAND
 /* The style's band behind a heading, if it has one. Returns the heading's color: the band's, else `plain`. */
 static uint32_t title_band(tg_ui *ui, int x, int y, int w, int h, uint32_t plain) {
     uint32_t from = STYLE(title_from), to = STYLE(title_to);
@@ -427,6 +430,7 @@ static uint32_t title_band(tg_ui *ui, int x, int y, int w, int h, uint32_t plain
     }
     return STYLE(title_text);
 }
+#endif
 
 /* The mark of docs/images/mark.svg, its front lens `size` px wide at (x, y); the back lens lies
  * 132/248 of that to the right. The back ring is drawn last, at 45 %, so it shows over the front
@@ -478,6 +482,7 @@ static void brand_mark(tg_ui *ui, int x, int y, int size) {
 #define C_CARD_EDGE  COLOR(CARD_EDGE)
 #define C_MODAL      (STYLE(modal) >> 24 ? STYLE(modal) : C_CARD)
 
+#ifndef TG_UI_EW_WAYLAND
 /* An empty card at the given place. Only that place is cleared, and of an opaque card only the rows
  * with its corners: it covers the rest, and nothing outside a card is shown. */
 static void card_base(tg_ui *ui, int x, int y, int w, int h) {
@@ -539,6 +544,7 @@ static int toggle(tg_ui *ui, int x_end, int y, int on) {
                on ? C_ACCENT : C_MUTED);
     return x_end - x + 20 + ww;
 }
+#endif
 
 static int selectable(const tg_ui_item *it) {
     if (it->kind == TG_ITEM_HERO || it->kind == TG_ITEM_LIVE) return it->keys != NULL;
@@ -569,6 +575,7 @@ void ui_hit_add(tg_ui *ui, int x, int y, int w, int h, int zone, int index) {
     if (ui->nhits < UI_HITS) ui->hits[ui->nhits++] = (ui_hit){ x, y, w, h, { zone, index, TG_UI_WHOLE, 0 } };
 }
 
+#ifndef TG_UI_EW_WAYLAND
 /* a row, with its control on top */
 static void hit_row(tg_ui *ui, int x, int y, int w, int h, int index) {
     ui_hit_add(ui, x, y, w, h, TG_UI_ITEM, index);
@@ -577,9 +584,14 @@ static void hit_row(tg_ui *ui, int x, int y, int w, int h, int index) {
     ui->ctl.t.index = index;
     ui->hits[ui->nhits++] = ui->ctl;
 }
+#endif
 
 /* the track's ends are inside the hit rectangle by this much, so both can be reached */
+#ifdef TG_UI_EW_WAYLAND
+#define TRACK_PAD 10
+#else
 #define TRACK_PAD 16
+#endif
 
 void ui_row_box(tg_ui *ui, int index) {
     for (int i = 0; i < ui->nhits; i++) {
@@ -597,7 +609,8 @@ tg_ui_target ui_hit_at(const tg_ui *ui, int x, int y) {
         if (x < h->x || y < h->y || x >= h->x + h->w || y >= h->y + h->h) continue;
         tg_ui_target t = h->t;
         if (t.part == TG_UI_TRACK) {
-            int at = (x - h->x - TRACK_PAD) * 1000 / (h->w - 2 * TRACK_PAD);
+            int span = h->w - 2 * TRACK_PAD;
+            int at = span > 0 ? (x - h->x - TRACK_PAD) * 1000 / span : 0;
             t.at = at < 0 ? 0 : at > 1000 ? 1000 : at;
         }
         return t;
@@ -605,7 +618,9 @@ tg_ui_target ui_hit_at(const tg_ui *ui, int x, int y) {
     return (tg_ui_target){ TG_UI_NOWHERE, 0, 0, 0 };
 }
 
+#ifndef TG_UI_EW_WAYLAND
 static void dot(tg_ui *ui, int x, int y, uint32_t c) { tg_ui_rect(ui, x, y, 20, 20, 10, c); }
+#endif
 
 /* ---- the two-pane screen ----------------------------------------------- */
 
@@ -674,6 +689,7 @@ static void tg_icon(tg_ui *ui, int kind, int x, int y, int size, int level, uint
     }
 }
 
+#ifndef TG_UI_EW_WAYLAND
 static int chip_width(tg_ui *ui, const char *text, int limit) {
     int w = tg_ui_text_width(ui, TG_FONT_SMALL, text) + 22;
     return w < limit ? w : limit;
@@ -1259,6 +1275,7 @@ static void draw_run(tg_ui *ui, const tg_ui_item *items, int i, int k, int y, in
         if (selectable(it)) hit_row(ui, r.x, r.y, r.w, r.h, i);
     }
 }
+#endif
 
 #ifdef TG_HOST
 /* host tests read what each screen says from $TG_UI_TEXT: a block of tab-separated lines per frame */
@@ -1282,6 +1299,7 @@ static void pane_text(const tg_ui_screen *s) {
 }
 #endif
 
+#ifndef TG_UI_EW_WAYLAND
 int tg_ui_pane_more(tg_ui *ui) { return ui->pane_more; }
 
 static void pane_draw(tg_ui *ui, const tg_ui_screen *s) {
@@ -1462,6 +1480,7 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     ui->in_pane = 0;
     ui->pane_ok = 1;
 }
+#endif
 
 /* ---- the overlays ------------------------------------------------------- */
 
@@ -1473,9 +1492,14 @@ static void restore(tg_ui *ui, const uint32_t *save, pb r) {
 
 static void scrim(tg_ui *ui) {
     pb c = cbox(ui);
+#ifdef TG_UI_EW_WAYLAND
+    tg_ui_rect(ui, c.x, c.y, c.w, c.h, 0, C_SCRIM);
+#else
     tg_ui_rect(ui, c.x, c.y, c.w, c.h, 40, C_SCRIM);
+#endif
 }
 
+#ifndef TG_UI_EW_WAYLAND
 static int wrap_lines(tg_ui *ui, int font, const char *text, int max_w, char out[3][160], int *n) {
     int lines = 0;
     const char *p = text;
@@ -1520,12 +1544,16 @@ static int wrap_lines(tg_ui *ui, int font, const char *text, int max_w, char out
     *n = lines;
     return lines;
 }
+#endif
 
 /* A modal takes the pointer in every app; one already resting somewhere does not choose. Returns
  * what modal_end restores. */
 static int modal_begin(tg_ui *ui) {
     int was = ui->pointer;
     ui->pointer = 1;
+#ifdef TG_UI_EW_WAYLAND
+    ui->in_modal = 1;
+#endif
     ui_pointer_anchor(ui);
     ui_touch_cancel(ui);             /* a trigger pulled before the modal must not answer it */
     return was;
@@ -1533,6 +1561,9 @@ static int modal_begin(tg_ui *ui) {
 
 static void modal_end(tg_ui *ui, int was) {
     ui->pointer = was;
+#ifdef TG_UI_EW_WAYLAND
+    ui->in_modal = 0;
+#endif
     ui->nhits = 0;
     ui_pointer_anchor(ui);           /* the hover was on the modal's targets */
 }
@@ -1550,6 +1581,7 @@ static int modal_key(tg_ui *ui, int *sel) {
     return k == TG_UI_CLICK && t.zone == TG_UI_NOWHERE ? TG_UI_BACK : TG_UI_NONE;
 }
 
+#ifndef TG_UI_EW_WAYLAND
 int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok, const char *alt, int danger) {
     pb c = cbox(ui);
     int w = 720, h = 410, x = c.x + (c.w - w) / 2, y = c.y + (c.h - h) / 2;
@@ -1605,6 +1637,7 @@ int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok,
         }
     }
 }
+#endif
 
 #define DETAIL_LINES 640
 
@@ -1663,6 +1696,9 @@ static void detail_text(const char *title, const char *text, const int *start, c
 }
 #endif
 
+#ifdef TG_UI_EW_WAYLAND
+#include "draw_dt501.c"
+#else
 int tg_ui_detail(tg_ui *ui, const char *title, const char *text, int level) {
     pb c = cbox(ui);
     int w = 1040, h = 640, x = c.x + (c.w - w) / 2, y = c.y + (c.h - h) / 2;
@@ -1776,3 +1812,4 @@ int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int
         }
     }
 }
+#endif

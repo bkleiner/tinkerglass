@@ -479,6 +479,7 @@ static void inject(void *self, void *menudata, int add_stock, int main_menu) {
     }
 }
 
+#ifndef TG_UI_EW_WAYLAND
 __attribute__((visibility("default")))
 void MxBindableAbstractMenu_Reload(void *self);
 
@@ -527,15 +528,18 @@ void MxBindableAbstractMenu_Reload(void *self) {
     g_orig_reload(self);
     if (menudata) inject(self, menudata, 0, is_main);
 }
+#endif /* !TG_UI_EW_WAYLAND */
 
 __attribute__((visibility("default")))
 int tg_mod_init(const tg_host *host) {
     H = host;
+#ifndef TG_UI_EW_WAYLAND
     resolve_ew();
     if (!g_more_menu_vmt || !g_add_item || !g_new_str)
         TG_LOG(H, TG_WARN, "EW menu symbols missing (vmt %p add %p); entries will not show",
                g_more_menu_vmt, (void *)g_add_item);
     if (!g_postreload) TG_LOG(H, TG_WARN, "Postreload not found; the list may not refresh");
+#endif
     build_app_env();
     load_menu_file();
     H->service_register(TG_SERVICE_MENU, TG_MENU_VERSION, &g_api);
