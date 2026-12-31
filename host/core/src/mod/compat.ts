@@ -11,7 +11,7 @@ import { join, relative, sep } from "node:path";
 import { lte, major, satisfies, valid } from "semver";
 import { device, firmware, firmwareInfo, platformName, type FlatInstallConfig } from "../contract.ts";
 import { inspectElf, ALLOWED_NEEDED, EM_AARCH64, ET_DYN, type ElfInfo } from "./elf.ts";
-import { preloadPath, modRoot, supportsFirmware, validateManifest, type Manifest } from "./manifest.ts";
+import { preloadPath, modRoot, requiredIds, supportsFirmware, validateManifest, type Manifest } from "./manifest.ts";
 import { readModRelease } from "./release.ts";
 
 export const COMPAT_TARGETS = ["n3", "g3", "dt501"] as const;
@@ -519,7 +519,7 @@ const RULES: CompatRule[] = [
         out.push(issue("dt501.headless-ui", "error", "home declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
       if (m.page !== undefined)
         out.push(issue("dt501.headless-ui", "error", "page declarations are unavailable on headless dt501 (no goggles console)", { file: "mod.json", hint }));
-      for (const req of Object.keys(m.requires ?? {}))
+      for (const req of requiredIds(m))
         if (HEADLESS_UNAVAILABLE_CORES.has(req))
           out.push(issue("dt501.headless-ui", "error", `requires "${req}", which is unavailable on headless dt501`, { file: "mod.json", hint }));
       return out;

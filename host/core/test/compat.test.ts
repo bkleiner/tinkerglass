@@ -472,4 +472,12 @@ test("dt501 rules accept a headless service mod and flag UI, USB, /dev/mem and G
   assert.equal(badRel.ok, false);
   assert.ok(byRule(badRel, "dt501.usb-mode").some((i) => i.file === "mods/demo_svc/bin/svc"));
   assert.ok(byRule(badRel, "dt501.g3-symbol").some((i) => i.file === "mods/demo_svc/bin/svc"));
+
+  const legacyHub = validateManifest({
+    schema: 2, id: "legacy_hub", name: "Legacy Hub", version: "1.0.0", summary: "test",
+    requires: ["core.hub"], build: { bins: { svc: { src: ["svc.c"] } } },
+  });
+  const legacyReport = checkManifest(legacyHub, { target: "dt501" });
+  assert.equal(legacyReport.ok, false);
+  assert.ok(byRule(legacyReport, "dt501.headless-ui").some((i) => /requires "core\.hub"/.test(i.message)));
 });

@@ -156,7 +156,10 @@ export function estimate(t: Timeline, now: number): Estimate {
         if (t.step === "finish") { add(Math.max(0.5, TYPICAL.finish - inStep)); detail = "finishing up"; break; }
         const h = toHealthy();
         add((h ?? HEALTH_S + POLL_S) + TYPICAL.finish);
-        if (now_) detail = runningEarly && h !== null ? `the mods are running · final check in ${Math.ceil(h)} s`
+        if (now_) detail = runningEarly
+          ? (h !== null
+            ? `${t.headless ? "the headless session is running" : "the mods are running"} · final check in ${Math.ceil(h)} s`
+            : `${t.headless ? "the headless session is running" : "the mods are running"} · waiting for the final check`)
           : t.headless ? "the headless session is starting" : "the goggles' menu is starting with the mods";
         break;
       }

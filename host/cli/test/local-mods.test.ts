@@ -325,6 +325,8 @@ test("headless platform builds select only core.link and mods supporting that pl
     process.env.TG_PLATFORM = "dt501";
     assert.deepEqual(selectBuildMods(project, {}).map(({ manifest }) => manifest.id), ["core.link", "sdr_svc"]);
     assert.deepEqual(selectBuildMods(project, { coreOnly: true }).map(({ manifest }) => manifest.id), ["core.link"]);
+    assert.throws(() => selectBuildMods(project, { only: ["goggles_only"], platform: "dt501" }), /does not support platform dt501/);
+    assert.throws(() => selectBuildMods(project, { only: ["goggles_only"], platform: "zv300" }), /does not support platform zv300/);
   } finally {
     if (prev === undefined) delete process.env.TG_PLATFORM;
     else process.env.TG_PLATFORM = prev;

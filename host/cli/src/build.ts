@@ -215,10 +215,17 @@ export function selectBuildMods(
     });
   };
   if (opts.coreOnly) return discovered;
-  const tracked = (opts.externalMod ? [] : readMods(trackedBuildModDirs(root), "tracked"))
-    .filter(({ manifest }) => supportsPlatform(manifest, platform));
-  const local = readMods(opts.externalMod ? modDirsAt([opts.externalMod]) : localBuildModDirs(root), "local")
-    .filter(({ manifest }) => !!opts.externalMod || supportsPlatform(manifest, platform));
+  const allTracked = opts.externalMod ? [] : readMods(trackedBuildModDirs(root), "tracked");
+  const allLocal = readMods(opts.externalMod ? modDirsAt([opts.externalMod]) : localBuildModDirs(root), "local");
+  const allOverrides = new Set(allLocal.map(({ manifest }) => manifest.id));
+  const byId = new Map([...allTracked.filter(({ manifest }) => !allOverrides.has(manifest.id)), ...allLocal].map(({ manifest }) => [manifest.id, manifest]));
+  for (const id of opts.only ?? []) {
+    const manifest = byId.get(id);
+    if (manifest && !supportsPlatform(manifest, platform))
+      throw new Error(`${id}: does not support platform ${platform}`);
+  }
+  const tracked = allTracked.filter(({ manifest }) => supportsPlatform(manifest, platform));
+  const local = allLocal.filter(({ manifest }) => !!opts.externalMod || supportsPlatform(manifest, platform));
   const overrides = new Set(local.map(({ manifest }) => manifest.id));
   const mods = [...tracked.filter(({ manifest }) => !overrides.has(manifest.id)), ...local];
   return modsForBuild([...discovered, ...mods], { ...opts, localIds: local.map(({ manifest }) => manifest.id) });

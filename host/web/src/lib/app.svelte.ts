@@ -1257,17 +1257,19 @@ class App {
     }));
   };
 
-  /** After the goggles reloaded their UI themselves (a setting that is not live): wait until a
-   *  new UI passed its health check, with the progress view's phases, like a start. */
-  private async reloaded(before: number): Promise<SessionResult> {
+  /** After the goggles reloaded their UI or headless services themselves (a setting that is not
+   *  live): wait until a new generation passed its health check, with the progress view's phases. */
+  private async reloaded(before: { ui: number | null; started: number | null; headless: boolean }): Promise<SessionResult> {
     const s = await waitHealthy(this.g!, {
       log: this.log,
       timeoutMs: 60_000,
-      notUi: before,
+      notUi: before.ui ?? undefined,
+      notStarted: before.headless ? before.started : undefined,
       progress: (p) => { if (this.progress) { this.progress.session = p; this.progress.sessionAt = Date.now(); } },
       running: (st) => { this.status = st; },
     });
-    return { ok: !!s && isHealthy(s) && sessionView(s).ui !== before, status: s };
+    const after = sessionView(s);
+    return { ok: !!s && isHealthy(s) && (before.headless ? after.started !== before.started : after.ui !== before.ui), status: s };
   }
 
   restart = () => this.guard("Restarting", () => this.watched("restart", "Restarting the mods",
@@ -1285,7 +1287,8 @@ class App {
   /** Change some settings of a mod. A change that is not live reloads the UI: the goggles start
    *  that themselves (on either transport), the page watches it. */
   setConfig = (mod: string, values: Record<string, string>) => this.guard("Saving", async () => {
-    const before = this.status?.session.info?.uiPid ?? 0;
+    const v = sessionView(this.status);
+    const before = { ui: v.ui, started: v.started, headless: v.headless };
     const r = await this.g!.setConfig(mod, values);
     if (!r.reload || !this.status?.session.running) return;
     if (!r.reloading) throw new Error("the settings are saved, but the goggles could not start the UI reload: restart the mods");

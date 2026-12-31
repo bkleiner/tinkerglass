@@ -62,3 +62,12 @@ test("status: headless dt501 session shows headless mode without -1 frames", () 
   assert.doesNotMatch(text, /USB mode/);
   assert.doesNotMatch(text, /stock UI/);
 });
+
+test("status: UI-backed session with frames=-1 keeps module diagnostics", () => {
+  const text = statusText(status({
+    session: { running: true, info: { healthy: false, uiPid: 42 } as never, health: { pid: 42, loaded: 0, expected: 3, frames: -1, seconds: 10 } },
+  }), fw);
+  assert.match(text, /^ {2}modules {5}0\/3 loaded; frame count unavailable in 10 s$/m);
+  assert.doesNotMatch(text, /headless/);
+  assert.doesNotMatch(text, /-1 frames/);
+});

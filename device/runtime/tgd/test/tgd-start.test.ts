@@ -393,4 +393,77 @@ describe("start", () => {
     assert.equal(c.ok, false);
     assert.match(String(c.error), /too many services/);
   });
+
+  test("a menu process running the same executable as a service stops with the session", async () => {
+    const r = makeRoot();
+    const binPath = join(r.dir, "worker-bin");
+    const src = [
+      "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include <string.h>",
+      "#include <sys/stat.h>",
+      "#include <unistd.h>",
+      "int main(int argc, char **argv) {",
+      "  if (argc > 1 && !strcmp(argv[1], \"--client\")) { for (;;) pause(); }",
+      "  const char *dir = getenv(\"TG_RUN_DIR\");",
+      "  if (dir) {",
+      "    mkdir(dir, 0755);",
+      "    char p[512]; snprintf(p, sizeof p, \"%s/started\", dir);",
+      "    FILE *f = fopen(p, \"a\");",
+      "    if (f) { fprintf(f, \"%d\\n\", (int)getpid()); fclose(f); }",
+      "  }",
+      "  for (;;) pause();",
+      "}",
+    ].join("\n");
+    const cc = spawnSync("cc", ["-x", "c", "-o", binPath, "-"], { input: src });
+    assert.equal(cc.status, 0, String(cc.stderr));
+    const bin = readFileSync(binPath);
+    const c = tgd(r, "commit", stage(r, { services: { worker: "" }, binaries: { "mods/worker/bin/worker": bin } }));
+    assert.equal(c.ok, true, c.error);
+    assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => existsSync(join(r.dir, "data/tinkerglass/run/worker/started")));
+    await until(() => healthyNow(r));
+    const svcPid = Number(read(r, "data/tinkerglass/run/worker/started").trim().split("\n")[0]);
+    const installedBin = join(r.dir, "vendor/tinkerglass", String(c.dir), "mods/worker/bin/worker");
+    const client = spawn(installedBin, ["--client"], { detached: true, stdio: "ignore" });
+    const clientExit = exited(client);
+    try {
+      // trigger a reload: stop_apps must stop the --client copy while the supervised service restarts separately
+      writeFileSync(join(r.dir, "data/tinkerglass/run/reload.req"), "host\n");
+      assert.equal(await Promise.race([clientExit.then(() => "gone"), sleep(4000).then(() => "running")]), "gone");
+      assert.match(read(r, "data/tinkerglass/log/tinkerglass.log"), new RegExp(`stopping worker \\(pid ${client.pid}\\), started from the menu`));
+      await until(() => read(r, "data/tinkerglass/run/worker/started").trim().split("\n").length === 2);
+      const restartedPid = Number(read(r, "data/tinkerglass/run/worker/started").trim().split("\n")[1]);
+      assert.notEqual(restartedPid, svcPid);
+    } finally {
+      client.kill("SIGKILL");
+      assert.equal(tgd(r, "stop").ok, true);
+    }
+  });
+
+  test("a UI-backed reload restarts mod services while keeping core.link running", async () => {
+    const r = makeRoot();
+    const svc = [
+      "#!/bin/sh",
+      "mkdir -p \"$TG_RUN_DIR\"",
+      "echo $$ >> \"$TG_RUN_DIR/pids\"",
+      "trap 'exit 0' TERM",
+      "while true; do sleep 1; done",
+      "",
+    ].join("\n");
+    assert.equal(tgd(r, "commit", stage(r, { link: FAKE_LINK, services: { demo_svc: svc } })).ok, true);
+    assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => existsSync(join(r.dir, "data/tinkerglass/run/demo_svc/pids")));
+    await until(() => healthyNow(r));
+    const first = Number(read(r, "data/tinkerglass/run/demo_svc/pids").trim().split("\n")[0]);
+    writeFileSync(join(r.dir, "data/tinkerglass/run/reload.req"), "settings\n");
+    await until(() => read(r, "data/tinkerglass/run/demo_svc/pids").trim().split("\n").length === 2);
+    await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 2);
+    await until(() => healthyNow(r));
+    const second = Number(read(r, "data/tinkerglass/run/demo_svc/pids").trim().split("\n")[1]);
+    assert.notEqual(second, first);
+    assert.throws(() => process.kill(first, 0), "old service PID is dead");
+    assert.equal(read(r, "link.log").split("\n").filter((l) => l.startsWith("start")).length, 1, "core.link was not restarted");
+    assert.equal(tgd(r, "stop").ok, true);
+  });
 });

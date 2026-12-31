@@ -326,7 +326,7 @@ static void stop_apps(const tgd_cores *cores) {
         const char *base = own_program(exe);
         if (!base) continue;
         /* tg-usbd belongs to init and outlives sessions: restarting it unbinds USB (usb.c) */
-        if (!strncmp(base, "tgd", 3) || cores_is_core(cores, exe, base) || !strcmp(base, strrchr("/" TG_FILE_USBD, '/') + 1)) continue;
+        if (!strncmp(base, "tgd", 3) || cores_is_core(cores, pid, base) || !strcmp(base, strrchr("/" TG_FILE_USBD, '/') + 1)) continue;
         tgc_log('I', "tgd", "stopping %s (pid %d), started from the menu", base, (int)pid);
         kill(pid, SIGTERM);
         pids[n++] = pid;
@@ -459,6 +459,12 @@ static pid_t spawn_ui(const char *preload, int expected) {
 #endif
     execl(ui, "dji_glasses", "-g", "-f", (char *)NULL);
     _exit(127);
+}
+
+/* Monotonic per-generation wall timestamp for run/session: headless reload detection compares it. */
+static int64_t next_started_wall(int64_t prev) {
+    int64_t now = tgc_now_ms();
+    return now <= prev ? prev + 1 : now;
 }
 
 static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started, int healthy, const char *real) {
@@ -782,7 +788,7 @@ static int session(int boot, int detach, int handover) {
     }
 
     pid_t self = getpid();
-    int64_t window_start = tgc_mono_ms(), started;
+    int64_t window_start = tgc_mono_ms(), started, started_wall = 0;
     int crashes = 0, healthy = 0, early_reported = 0, rc = 0;
     after_t after = {0};          /* apps for the UI a reload brings up, once it runs */
     /* boot: the attempt stays open until the first healthy UI or a host's stop or update. A
@@ -792,7 +798,8 @@ static int session(int boot, int detach, int handover) {
     g_ui_taken = !HEADLESS;
     pid_t child = HEADLESS ? 0 : spawn_ui(preload, expected);
     started = tgc_mono_ms();
-    write_session(mode, self, child, tgc_now_ms(), 0, real);
+    started_wall = next_started_wall(started_wall);
+    write_session(mode, self, child, started_wall, 0, real);
     cores_poll(&cores);    /* hub, link and services after the UI: they never delay the UI's start */
     if (boot && !HEADLESS) usb_mode_start();   /* after every boot gate (BACK bypass included); detached */
 
@@ -901,10 +908,11 @@ static int session(int boot, int detach, int handover) {
             crashes = 0;
             child = HEADLESS ? 0 : spawn_ui(preload, expected);
             started = tgc_mono_ms();
+            started_wall = next_started_wall(started_wall);
             window_start = started;
             healthy = 0;
             early_reported = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0, real);
+            write_session(mode, self, child, started_wall, 0, real);
             cores_poll(&cores);
             continue;
         }
@@ -931,9 +939,10 @@ static int session(int boot, int detach, int handover) {
             idx_free(&rx);
             clear_child_files();
             started = tgc_mono_ms();
+            started_wall = next_started_wall(started_wall);
             healthy = 0;
             early_reported = 0;
-            write_session(mode, self, 0, tgc_now_ms(), 0, real);
+            write_session(mode, self, 0, started_wall, 0, real);
             cores_poll(&cores);
             continue;
         }
@@ -943,12 +952,15 @@ static int session(int boot, int detach, int handover) {
             let_ui_settle(proc_age_ms(child), "the modded UI");
             stop_apps(&cores);
             kill_child(child);
+            cores_restart_services(&cores);
             take_after(&after, mode);   /* the console hands its apps on before it asks for the reload */
             clear_child_files();
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
+            started_wall = next_started_wall(started_wall);
             healthy = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0, real);
+            write_session(mode, self, child, started_wall, 0, real);
+            cores_poll(&cores);
             continue;
         }
         if (HEADLESS && !early_reported && tgc_mono_ms() - started >= 1000) {
@@ -988,8 +1000,9 @@ static int session(int boot, int detach, int handover) {
                 clear_child_files();
                 child = spawn_ui(preload, expected);
                 started = tgc_mono_ms();
+                started_wall = next_started_wall(started_wall);
                 healthy = 0;
-                write_session(mode, self, child, tgc_now_ms(), 0, real);
+                write_session(mode, self, child, started_wall, 0, real);
                 continue;
             }
         }
@@ -1004,7 +1017,7 @@ static int session(int boot, int detach, int handover) {
                  * last_crash for as long as it exists */
                 statef(p, sizeof p, TG_FILE_LAST_CRASH);
                 unlink(p);
-                write_session(mode, self, child, tgc_now_ms(), 1, real);
+                write_session(mode, self, child, HEADLESS ? started_wall : tgc_now_ms(), 1, real);
                 tgc_log('I', "tgd", "%s: healthy (%s)", mode, report);
                 if (attempt) boot_ok("ok");
                 attempt = 0;

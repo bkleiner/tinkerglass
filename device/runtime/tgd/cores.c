@@ -196,6 +196,23 @@ void cores_finish(tgd_cores *s) {
     for (int i = s->n - 1; i >= 0; i--) core_finish(&s->c[i]);
 }
 
+void cores_restart_services(tgd_cores *s) {
+    int had[TGD_CORES] = {0};
+    for (int i = s->n - 1; i >= 2; i--) {
+        had[i] = s->c[i].enabled;
+        core_term(&s->c[i]);
+    }
+    for (int i = s->n - 1; i >= 2; i--) {
+        core_finish(&s->c[i]);
+        if (had[i]) {
+            s->c[i].enabled = 1;
+            s->c[i].next = 0;
+            s->c[i].term_at = 0;
+            s->c[i].backoff_ms = RESTART_MIN_MS;
+        }
+    }
+}
+
 int cores_healthy(const tgd_cores *s, char *report, size_t n) {
     int enabled = 0, ok = 1;
     size_t off = (size_t)snprintf(report, n, "headless");
@@ -214,11 +231,11 @@ int cores_healthy(const tgd_cores *s, char *report, size_t n) {
     return ok;
 }
 
-int cores_is_core(const tgd_cores *s, const char *exe, const char *base) {
+int cores_is_core(const tgd_cores *s, pid_t pid, const char *base) {
     if (!strcmp(base, strrchr("/" TG_FILE_HUB, '/') + 1) || !strcmp(base, strrchr("/" TG_FILE_LINK, '/') + 1))
         return 1;
-    /* a service by its full path: another mod's program of the same name is an app like any other */
+    /* match only the supervised PID: another process running the same executable (e.g. a menu entry) stops with stop_apps */
     for (int i = 2; s && i < s->n; i++)
-        if (!strcmp(exe, s->c[i].path)) return 1;
+        if (s->c[i].pid > 0 && s->c[i].pid == pid) return 1;
     return 0;
 }

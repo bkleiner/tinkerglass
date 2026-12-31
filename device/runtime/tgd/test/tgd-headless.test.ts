@@ -58,15 +58,20 @@ describe("headless session (dt501)", () => {
     await until(() => read(r, "data/tinkerglass/run/demo_svc/stopped") === "stopped");
   });
 
-  test("a reload restarts the services from the index", async () => {
+  test("a reload restarts the services from the index and advances started only on replacement", async () => {
     const r = makeRoot();
+    const startedOf = () => Number(/ started=(\d+) /.exec(read(r, "data/tinkerglass/run/session"))?.[1]);
     assert.equal(tgd(r, "commit", stage(r, { services: { demo_svc: SVC } })).ok, true);
     assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => / healthy=0 /.test(read(r, "data/tinkerglass/run/session")));
+    const startedBefore = startedOf();
     await until(() => healthy(r));
+    assert.equal(startedOf(), startedBefore, "healthy=1 keeps the generation's started timestamp");
     const first = Number(read(r, "data/tinkerglass/run/demo_svc/pid"));
     writeFileSync(join(r.dir, "data/tinkerglass/run/reload.req"), "host\n");
     await until(() => read(r, "data/tinkerglass/run/demo_svc/started").trim().split("\n").length === 2);
     await until(() => healthy(r));
+    assert.ok(startedOf() > startedBefore, "reload strictly advances started");
     assert.notEqual(Number(read(r, "data/tinkerglass/run/demo_svc/pid")), first);
     assert.equal(alive(first), false);
     assert.equal(tgd(r, "stop").ok, true);
