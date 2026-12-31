@@ -46,6 +46,7 @@
 #define TG_PATH_RADIO_RESET "/sys/class/gpio/gpio0/value"
 #define TG_PATH_RADIO_POWER_1 "/sys/class/gpio/gpio96/value"
 #define TG_PATH_RADIO_POWER_2 "/sys/class/gpio/gpio99/value"
+#define TG_PATH_RADIO_USB_SWITCH ""
 #define TG_PATH_RADIO_CONSOLE "/dev/ttyS1"
 #define TG_PATH_RADIO_FIRMWARE "/vendor/modem_firmware/sparrow2"
 #define TG_PATH_RADIO_FIRMWARE_SET "/vendor/modem_firmware/sparrow2/za530_pro"

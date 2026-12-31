@@ -37,6 +37,7 @@
     "radio_reset": "/sys/class/gpio/gpio0/value",
     "radio_power_1": "/sys/class/gpio/gpio96/value",
     "radio_power_2": "/sys/class/gpio/gpio99/value",
+    "radio_usb_switch": "",
     "radio_console": "/dev/ttyS1",
     "radio_firmware": "/vendor/modem_firmware/sparrow2",
     "radio_firmware_set": "/vendor/modem_firmware/sparrow2/za530_pro",

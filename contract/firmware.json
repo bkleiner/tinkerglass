@@ -150,6 +150,7 @@
       "paths": {
         "radio_reset": "/sys/class/gpio/gpio84/value",
         "radio_power_1": "/sys/class/gpio/gpio6/value",
+        "radio_power_2": "",
         "radio_usb_switch": "/sys/class/gpio/gpio113/value",
         "radio_console": "/dev/ttyS3",
         "radio_firmware_set": "/vendor/modem_firmware/sparrow2/dt501_rx"
