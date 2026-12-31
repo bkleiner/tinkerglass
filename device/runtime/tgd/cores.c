@@ -126,6 +126,7 @@ static void core_poll(tgd_core *c) {
         tgc_log('W', "tgd", "%s %s after %ld ms; restarting in %ld ms", c->name, why, ran, c->backoff_ms);
         c->backoff_ms = c->backoff_ms * 2 > TG_LIMIT_HUB_RESTART_MAX_MS ? TG_LIMIT_HUB_RESTART_MAX_MS : c->backoff_ms * 2;
         c->pid = 0;
+        c->term_at = 0;
         return;
     }
     if (now < c->next) return;
@@ -137,13 +138,14 @@ static void core_poll(tgd_core *c) {
         return;
     }
     c->started = now;
+    c->term_at = 0;
     tgc_log('I', "tgd", "%s started (pid %d)", c->name, (int)c->pid);
 }
 
 static void core_term(tgd_core *c) {
     if (!c->enabled && !c->pid) return;
     c->enabled = 0;                            /* no restarts from here on */
-    if (c->pid > 0) {
+    if (c->pid > 0 && !c->term_at) {
         kill(c->pid, SIGTERM);
         c->term_at = tgc_mono_ms();
     }
@@ -169,6 +171,7 @@ static void core_finish(tgd_core *c) {
         else
             tgc_log('I', "tgd", "%s stopped", c->name);
         c->pid = 0;
+        c->term_at = 0;
     }
     if (!c->imu_stopper) return;
     char p[TGC_PATH_MAX];
@@ -213,6 +216,16 @@ void cores_restart_services(tgd_cores *s) {
     }
 }
 
+/* Non-reaping liveness check: kill(pid, 0) succeeds for an unreaped zombie child,
+ * whereas waitid(WNOWAIT) reports an exited child without consuming its wait status. */
+static int core_alive(pid_t pid) {
+    if (pid <= 0 || kill(pid, 0) != 0) return 0;
+    siginfo_t si;
+    memset(&si, 0, sizeof si);
+    if (waitid(P_PID, (id_t)pid, &si, WEXITED | WNOHANG | WNOWAIT) != 0) return 0;
+    return si.si_pid == 0;
+}
+
 int cores_healthy(const tgd_cores *s, char *report, size_t n) {
     int enabled = 0, ok = 1;
     size_t off = (size_t)snprintf(report, n, "headless");
@@ -220,7 +233,7 @@ int cores_healthy(const tgd_cores *s, char *report, size_t n) {
         const tgd_core *c = &s->c[i];
         if (!c->enabled) continue;
         enabled++;
-        int alive = c->pid > 0 && kill(c->pid, 0) == 0;
+        int alive = core_alive(c->pid);
         if (!alive) ok = 0;
         if (off < n) off += (size_t)snprintf(report + off, n - off, " %s=%s", c->name, alive ? "running" : "down");
     }

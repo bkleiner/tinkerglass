@@ -116,4 +116,46 @@ describe("headless session (dt501)", () => {
     assert.match(read(r, "data/tinkerglass/log/tinkerglass.log"), /boot: start at power-on is not supported on this platform/);
     assert.equal(tgd(r, "disarm").ok, true, "disarm stays available");
   });
+
+  test("unresponsive services share a single TERM deadline on stop", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_HUB_STOP_MS = "500";
+    const ignoreTerm = [
+      "#!/bin/sh",
+      "mkdir -p \"$TG_RUN_DIR\"",
+      "echo $$ > \"$TG_RUN_DIR/pid\"",
+      "trap '' TERM",
+      "while true; do sleep 1; done",
+      "",
+    ].join("\n");
+    const services = { svc1: ignoreTerm, svc2: ignoreTerm, svc3: ignoreTerm };
+    assert.equal(tgd(r, "commit", stage(r, { services })).ok, true);
+    assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => Object.keys(services).every((id) => existsSync(join(r.dir, `data/tinkerglass/run/${id}/pid`))));
+    await until(() => healthy(r));
+    const t0 = Date.now();
+    assert.equal(tgd(r, "stop").ok, true);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 1300, `expected parallel STOP_MS deadline (<1300 ms), took ${elapsed} ms`);
+  });
+
+  test("a service that exits before the health check fails headless health", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_HUB_RESTART_MS = "5000";
+    r.env.TG_TEST_HEALTH_MS = "400";
+    const exitsSoon = [
+      "#!/bin/sh",
+      "mkdir -p \"$TG_RUN_DIR\"",
+      "echo $$ > \"$TG_RUN_DIR/pid\"",
+      "sleep 0.1",
+      "exit 0",
+      "",
+    ].join("\n");
+    assert.equal(tgd(r, "commit", stage(r, { services: { dying_svc: exitsSoon } })).ok, true);
+    const c = session(r, "start");
+    const code = await exited(c);
+    assert.equal(code, 1, "session exits unhealthy");
+    assert.match(read(r, "data/tinkerglass/state/last_crash"), /not healthy/);
+    assert.doesNotMatch(read(r, "data/tinkerglass/log/tinkerglass.log"), /start: healthy/);
+  });
 });
